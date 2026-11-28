@@ -109,6 +109,7 @@ func run() error {
 	go server.RunCertificateClock(ctx)
 	go server.RunTelegramBot(ctx)
 	go server.RunPanelProbe(ctx)
+	go server.RunRuleTrafficMaintenance(ctx)
 	if trusted, exists := os.LookupEnv("NEKOPASS_TRUSTED_PROXIES"); exists {
 		if err = server.SetTrustedProxies(trusted); err != nil {
 			return err

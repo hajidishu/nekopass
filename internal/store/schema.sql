@@ -47,10 +47,5 @@ CREATE TABLE IF NOT EXISTS rule_usage (
  user_id bigint NOT NULL REFERENCES users(id), traffic bigint NOT NULL DEFAULT 0,
  PRIMARY KEY(node_id,rule_id)
 );
-CREATE TABLE IF NOT EXISTS usage_events (
- id bigserial PRIMARY KEY, node_id bigint NOT NULL, user_id bigint NOT NULL,
- traffic_bytes bigint NOT NULL CHECK(traffic_bytes > 0), created_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS usage_events_user_time ON usage_events(user_id,created_at);
 CREATE TABLE IF NOT EXISTS revision (id integer PRIMARY KEY CHECK(id=1), value bigint NOT NULL);
 INSERT INTO revision VALUES(1,1) ON CONFLICT DO NOTHING;

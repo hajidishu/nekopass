@@ -262,7 +262,7 @@ type Rule struct {
 	EgressGroupID     pgtype.Int8 `json:"egress_group_id"`
 }
 
-type RuleEvent struct {
+type RuleEventsLegacy struct {
 	ID           int64              `json:"id"`
 	NodeID       int64              `json:"node_id"`
 	RuleID       int64              `json:"rule_id"`
@@ -282,6 +282,26 @@ type RuleOutboundRoute struct {
 	EgressNodeID int64  `json:"egress_node_id"`
 	Weight       int32  `json:"weight"`
 	Role         string `json:"role"`
+}
+
+type RuleTrafficChart struct {
+	ObservedAt   pgtype.Timestamptz `json:"observed_at"`
+	RuleID       int64              `json:"rule_id"`
+	UserID       int64              `json:"user_id"`
+	TrafficBytes int64              `json:"traffic_bytes"`
+}
+
+type RuleTrafficMinute struct {
+	BucketAt     pgtype.Timestamptz `json:"bucket_at"`
+	NodeID       int64              `json:"node_id"`
+	RuleID       int64              `json:"rule_id"`
+	UserID       int64              `json:"user_id"`
+	TrafficBytes int64              `json:"traffic_bytes"`
+}
+
+type RuleTrafficRetirement struct {
+	ID        bool               `json:"id"`
+	DropAfter pgtype.Timestamptz `json:"drop_after"`
 }
 
 type RuleUsage struct {
@@ -326,14 +346,6 @@ type SiteSetting struct {
 	Config       []byte             `json:"config"`
 	ApiKeyHash   string             `json:"api_key_hash"`
 	ApiKeyUserID pgtype.Int8        `json:"api_key_user_id"`
-}
-
-type UsageEvent struct {
-	ID           int64              `json:"id"`
-	NodeID       int64              `json:"node_id"`
-	UserID       int64              `json:"user_id"`
-	TrafficBytes int64              `json:"traffic_bytes"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
 type User struct {

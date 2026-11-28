@@ -25,6 +25,7 @@ sql:
       - internal/store/migration031.sql
       - internal/store/migration032.sql
       - internal/store/migration033.sql
+      - internal/store/migration042.sql
     gen:
       go:
         package: store

@@ -49,10 +49,9 @@ func TestUnlimitedPersonalResourcesAndLateReports(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var events int64
-	f.p.QueryRow(ctx, "SELECT sum(traffic_bytes)::bigint FROM usage_events WHERE user_id=$1", f.user).Scan(&events)
-	if events != 1234 {
-		t.Fatal("unlimited usage replay double-counted")
+	var traffic int64
+	if err := f.p.QueryRow(ctx, "SELECT sum(traffic)::bigint FROM current_grants WHERE user_id=$1", f.user).Scan(&traffic); err != nil || traffic != 1234 {
+		t.Fatal("unlimited usage replay changed recorded traffic", traffic, err)
 	}
 	// Editing plan defaults must leave the user's unlimited entitlement intact.
 	securityStatus(t, f.request(f.admin, fmt.Sprintf("admin/plans/%d", f.plan), "PUT", PlanInput{Name: Secret(), Enabled: true, SpeedMbps: 1, QuotaBytes: 17 << 20, MaxRules: 1, MaxConnections: 2, NodeGroupIDs: []int64{group}}), 200)

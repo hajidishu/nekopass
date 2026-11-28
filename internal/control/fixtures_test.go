@@ -21,7 +21,7 @@ func testUser(t *testing.T, p *pgxpool.Pool, quota int64, limit int, isAdmin boo
 		for _, q := range []string{"DELETE FROM wallet_entries WHERE user_id=$1 OR actor_id=$1", "DELETE FROM shop_orders WHERE user_id=$1 OR actor_id=$1", "DELETE FROM wallet_accounts WHERE user_id=$1"} {
 			_, _ = p.Exec(ctx, q, id)
 		}
-		for _, q := range []string{"DELETE FROM rule_events WHERE user_id=$1", "DELETE FROM usage_events WHERE user_id=$1", "DELETE FROM grants WHERE user_id=$1", "DELETE FROM rule_usage WHERE user_id=$1", "DELETE FROM rules WHERE user_id=$1", "DELETE FROM rule_groups WHERE user_id=$1", "DELETE FROM sessions WHERE user_id=$1", "DELETE FROM users WHERE id=$1"} {
+		for _, q := range []string{"DELETE FROM rule_traffic_minute WHERE user_id=$1", "DELETE FROM grants WHERE user_id=$1", "DELETE FROM rule_usage WHERE user_id=$1", "DELETE FROM rules WHERE user_id=$1", "DELETE FROM rule_groups WHERE user_id=$1", "DELETE FROM sessions WHERE user_id=$1", "DELETE FROM users WHERE id=$1"} {
 			_, _ = p.Exec(ctx, q, id)
 		}
 		_, _ = p.Exec(ctx, "DELETE FROM plans WHERE id=$1", plan)

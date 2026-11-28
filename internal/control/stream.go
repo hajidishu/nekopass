@@ -184,13 +184,8 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		if e != nil {
 			return nil, e
 		}
-		if u.Traffic > traffic {
-			_, e = tx.Exec(ctx, "INSERT INTO usage_events(node_id,user_id,traffic_bytes) VALUES($1,$2,$3)", nodeID, u.UserId, u.Traffic-traffic)
-			if e != nil {
-				return nil, e
-			}
-		}
 	}
+	var ruleIDs, owners, deltas []int64
 	for _, u := range r.RuleUsage {
 		if u.Traffic < 0 {
 			return nil, errors.New("negative rule usage")
@@ -207,9 +202,18 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			if _, e = tx.Exec(ctx, "UPDATE rule_usage SET traffic=$3 WHERE node_id=$1 AND rule_id=$2", nodeID, u.RuleId, u.Traffic); e != nil {
 				return nil, e
 			}
-			if _, e = tx.Exec(ctx, "INSERT INTO rule_events(node_id,rule_id,user_id,traffic_bytes) VALUES($1,$2,$3,$4)", nodeID, u.RuleId, owner, u.Traffic-before); e != nil {
-				return nil, e
-			}
+			ruleIDs = append(ruleIDs, u.RuleId)
+			owners = append(owners, owner)
+			deltas = append(deltas, u.Traffic-before)
+		}
+	}
+	if len(deltas) > 0 {
+		if _, e = tx.Exec(ctx, `INSERT INTO rule_traffic_minute(bucket_at,node_id,rule_id,user_id,traffic_bytes)
+ SELECT date_trunc('minute',now(),'UTC'),$1::bigint,rule_id,user_id,sum(traffic_bytes)::bigint
+ FROM unnest($2::bigint[],$3::bigint[],$4::bigint[]) AS delta(rule_id,user_id,traffic_bytes)
+ GROUP BY rule_id,user_id
+ ON CONFLICT(bucket_at,node_id,rule_id) DO UPDATE SET traffic_bytes=rule_traffic_minute.traffic_bytes+excluded.traffic_bytes`, nodeID, ruleIDs, owners, deltas); e != nil {
+			return nil, e
 		}
 	}
 	// Every allocator locks the user row first. Concurrent nodes cannot over-allocate its quota.

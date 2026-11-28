@@ -93,10 +93,9 @@ func TestPersonalResourcesAreScopedAndOldReportsCannotReplaceEditedUsage(t *test
 	if profile()["traffic_bytes"].(float64) != 290 || profile()["quota_epoch"].(float64) != 1 {
 		t.Fatal("non-quota edit reset usage")
 	}
-	var events int64
-	f.p.QueryRow(ctx, "SELECT sum(traffic_bytes)::bigint FROM usage_events WHERE user_id=$1", f.user).Scan(&events)
-	if events != 105 {
-		t.Fatal("manual usage edit corrupted actual historical events")
+	var recorded int64
+	if err := f.p.QueryRow(ctx, "SELECT sum(traffic)::bigint FROM grants WHERE user_id=$1", f.user).Scan(&recorded); err != nil || recorded != 105 {
+		t.Fatal("manual usage edit corrupted historical grant counters", recorded, err)
 	}
 	// Lowering quota below current usage exhausts it; blank/unlimited stays distinct.
 	base["expected_resources_revision"] = profile()["resources_revision"]

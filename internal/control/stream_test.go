@@ -59,7 +59,7 @@ func TestConcurrentGrantsAndReplay(t *testing.T) {
 		testAuthorize(t, p, uid, nodes[i])
 	}
 	t.Cleanup(func() {
-		for _, q := range []string{"DELETE FROM usage_events WHERE user_id=$1", "DELETE FROM grants WHERE user_id=$1", "DELETE FROM users WHERE id=$1"} {
+		for _, q := range []string{"DELETE FROM grants WHERE user_id=$1", "DELETE FROM users WHERE id=$1"} {
 			_, _ = p.Exec(ctx, q, uid)
 		}
 		for _, n := range nodes {
@@ -106,7 +106,7 @@ func TestConcurrentGrantsAndReplay(t *testing.T) {
 		}
 	}
 	var total int64
-	err = p.QueryRow(ctx, "SELECT COALESCE(sum(traffic_bytes),0)::bigint FROM usage_events WHERE user_id=$1", uid).Scan(&total)
+	err = p.QueryRow(ctx, "SELECT COALESCE(sum(traffic),0)::bigint FROM current_grants WHERE user_id=$1", uid).Scan(&total)
 	if err != nil {
 		t.Fatal(err)
 	}

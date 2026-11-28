@@ -625,7 +625,7 @@ func (s *Server) ruleStats(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.URL.Query().Get("rule_id"), 10, 64)
 	if id != 0 {
 		var ok bool
-		if e := s.Pool.QueryRow(r.Context(), "SELECT EXISTS(SELECT 1 FROM rules WHERE id=$1 AND ($2 OR user_id=$3))", id, u.IsAdmin, u.ID).Scan(&ok); e != nil {
+		if e := s.Pool.QueryRow(r.Context(), "SELECT EXISTS(SELECT 1 FROM rules WHERE id=$1 AND user_id=$2)", id, u.ID).Scan(&ok); e != nil {
 			s.dbError(w, e)
 			return
 		}
@@ -634,11 +634,9 @@ func (s *Server) ruleStats(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	owner := u.ID
-	if u.IsAdmin {
-		owner, _ = strconv.ParseInt(r.URL.Query().Get("user_id"), 10, 64)
-	}
-	rows, e := s.Pool.Query(r.Context(), `SELECT date_trunc('hour',created_at) AS time,sum(traffic_bytes)::bigint AS bytes FROM rule_events WHERE created_at>now()-interval '24 hours' AND ($1 OR user_id=$2) AND ($3::bigint=0 OR rule_id=$3) GROUP BY 1 ORDER BY 1`, u.IsAdmin && owner == 0, owner, id)
+	rows, e := s.Pool.Query(r.Context(), `SELECT date_trunc('hour',observed_at) AS time,sum(traffic_bytes)::bigint AS bytes
+ FROM rule_traffic_chart WHERE observed_at>now()-interval '24 hours' AND user_id=$1 AND ($2::bigint=0 OR rule_id=$2)
+ GROUP BY 1 ORDER BY 1`, u.ID, id)
 	if e != nil {
 		s.dbError(w, e)
 		return
