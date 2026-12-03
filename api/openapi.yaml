@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Nekopass API
-  version: 0.20.4
+  version: 0.20.5
   description: HTTP backend; optional HTTPS termination at a trusted reverse proxy. Administrator-created accounts or optional email-verified registration. JSON requests, same-origin browser access. Byte counters combine both TCP directions once.
 servers:
   - url: /api/v1
@@ -1054,6 +1054,21 @@ paths:
           schema: {type: integer, format: int64}
       responses:
         '200': {description: Array of time (timestamp) and bytes (int64); scope is current account or the explicit admin-managed user}
+  /rules/{id}/diagnose:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer, format: int64}
+    post:
+      summary: Ping the first saved target of an owned rule from its forwarding node
+      requestBody: {$ref: '#/components/requestBodies/RuleDiagnosticRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/RuleDiagnostic'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
   /rule-nodes:
     get:
       summary: Authorized nodes for creating own rules (id, name, public_address, port_min, port_max, online, tunnel_protocol)
@@ -1288,6 +1303,26 @@ paths:
       responses:
         '200': {description: Scoped result}
         '403': {$ref: '#/components/responses/Error'}
+  /admin/users/{userID}/rules/{id}/diagnose:
+    parameters:
+      - name: userID
+        in: path
+        required: true
+        schema: {type: integer, format: int64}
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer, format: int64}
+    post:
+      summary: Admin-only rule diagnosis scoped to the managed user
+      requestBody: {$ref: '#/components/requestBodies/RuleDiagnosticRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/RuleDiagnostic'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
   /admin/users/{userID}/rule-nodes:
     parameters:
       - name: userID
@@ -1358,6 +1393,15 @@ components:
   parameters:
     ID: {name: id, in: path, required: true, schema: {type: integer, format: int64}}
   responses:
+    RuleDiagnostic:
+      description: Ping transcript with IP addresses masked, or a diagnostic message
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [output]
+            properties:
+              output: {type: string}
     Error:
       description: JSON error
       content:
@@ -1367,6 +1411,11 @@ components:
             properties:
               error: {type: string}
   requestBodies:
+    RuleDiagnosticRequest:
+      required: true
+      content:
+        application/json:
+          schema: {type: object, additionalProperties: false}
     Group:
       required: true
       content:

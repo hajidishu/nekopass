@@ -76,6 +76,7 @@ func (s *State) Config() (*pb.ControlMessage, error) {
 func (s *State) SaveConfig(c *pb.ControlMessage) error {
 	saved := proto.Clone(c).(*pb.ControlMessage)
 	saved.StateRestore = nil
+	saved.RuleDiagnostic = nil
 	data, e := proto.Marshal(saved)
 	if e != nil {
 		return e

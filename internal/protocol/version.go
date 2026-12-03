@@ -1,7 +1,8 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = 36
+const CurrentVersion int32 = 38
+const RuleDiagnosticVersion int32 = 38
 
 const IPRecoveryProfileVersion int32 = 36
 

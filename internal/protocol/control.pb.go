@@ -21,6 +21,79 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type DiagnosticStatus int32
+
+const (
+	DiagnosticStatus_DIAGNOSTIC_SKIPPED          DiagnosticStatus = 0
+	DiagnosticStatus_DIAGNOSTIC_OK               DiagnosticStatus = 1
+	DiagnosticStatus_DIAGNOSTIC_NOT_LISTENING    DiagnosticStatus = 2
+	DiagnosticStatus_DIAGNOSTIC_CHANGED          DiagnosticStatus = 3
+	DiagnosticStatus_DIAGNOSTIC_UNAVAILABLE      DiagnosticStatus = 4
+	DiagnosticStatus_DIAGNOSTIC_TIMEOUT          DiagnosticStatus = 5
+	DiagnosticStatus_DIAGNOSTIC_POLICY           DiagnosticStatus = 6
+	DiagnosticStatus_DIAGNOSTIC_DNS              DiagnosticStatus = 7
+	DiagnosticStatus_DIAGNOSTIC_OLD_AGENT        DiagnosticStatus = 10
+	DiagnosticStatus_DIAGNOSTIC_BUSY             DiagnosticStatus = 11
+	DiagnosticStatus_DIAGNOSTIC_PING_UNAVAILABLE DiagnosticStatus = 12
+)
+
+// Enum value maps for DiagnosticStatus.
+var (
+	DiagnosticStatus_name = map[int32]string{
+		0:  "DIAGNOSTIC_SKIPPED",
+		1:  "DIAGNOSTIC_OK",
+		2:  "DIAGNOSTIC_NOT_LISTENING",
+		3:  "DIAGNOSTIC_CHANGED",
+		4:  "DIAGNOSTIC_UNAVAILABLE",
+		5:  "DIAGNOSTIC_TIMEOUT",
+		6:  "DIAGNOSTIC_POLICY",
+		7:  "DIAGNOSTIC_DNS",
+		10: "DIAGNOSTIC_OLD_AGENT",
+		11: "DIAGNOSTIC_BUSY",
+		12: "DIAGNOSTIC_PING_UNAVAILABLE",
+	}
+	DiagnosticStatus_value = map[string]int32{
+		"DIAGNOSTIC_SKIPPED":          0,
+		"DIAGNOSTIC_OK":               1,
+		"DIAGNOSTIC_NOT_LISTENING":    2,
+		"DIAGNOSTIC_CHANGED":          3,
+		"DIAGNOSTIC_UNAVAILABLE":      4,
+		"DIAGNOSTIC_TIMEOUT":          5,
+		"DIAGNOSTIC_POLICY":           6,
+		"DIAGNOSTIC_DNS":              7,
+		"DIAGNOSTIC_OLD_AGENT":        10,
+		"DIAGNOSTIC_BUSY":             11,
+		"DIAGNOSTIC_PING_UNAVAILABLE": 12,
+	}
+)
+
+func (x DiagnosticStatus) Enum() *DiagnosticStatus {
+	p := new(DiagnosticStatus)
+	*p = x
+	return p
+}
+
+func (x DiagnosticStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DiagnosticStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_api_control_proto_enumTypes[0].Descriptor()
+}
+
+func (DiagnosticStatus) Type() protoreflect.EnumType {
+	return &file_api_control_proto_enumTypes[0]
+}
+
+func (x DiagnosticStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DiagnosticStatus.Descriptor instead.
+func (DiagnosticStatus) EnumDescriptor() ([]byte, []int) {
+	return file_api_control_proto_rawDescGZIP(), []int{0}
+}
+
 type Usage struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	UserId         int64                  `protobuf:"varint,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
@@ -192,6 +265,7 @@ type AgentMessage struct {
 	RestoreState      bool                   `protobuf:"varint,15,opt,name=restore_state,json=restoreState,proto3" json:"restore_state,omitempty"`
 	PublicIp          *PublicIPStatus        `protobuf:"bytes,16,opt,name=public_ip,json=publicIp,proto3" json:"public_ip,omitempty"`
 	IpRecoveryStatus  *IPRecoveryStatus      `protobuf:"bytes,17,opt,name=ip_recovery_status,json=ipRecoveryStatus,proto3" json:"ip_recovery_status,omitempty"`
+	RuleDiagnostic    *RuleDiagnosticResult  `protobuf:"bytes,18,opt,name=rule_diagnostic,json=ruleDiagnostic,proto3" json:"rule_diagnostic,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -341,6 +415,13 @@ func (x *AgentMessage) GetPublicIp() *PublicIPStatus {
 func (x *AgentMessage) GetIpRecoveryStatus() *IPRecoveryStatus {
 	if x != nil {
 		return x.IpRecoveryStatus
+	}
+	return nil
+}
+
+func (x *AgentMessage) GetRuleDiagnostic() *RuleDiagnosticResult {
+	if x != nil {
+		return x.RuleDiagnostic
 	}
 	return nil
 }
@@ -1568,6 +1649,7 @@ type ControlMessage struct {
 	Update            *UpdateRequest         `protobuf:"bytes,8,opt,name=update,proto3" json:"update,omitempty"`
 	ControlEndpoint   string                 `protobuf:"bytes,9,opt,name=control_endpoint,json=controlEndpoint,proto3" json:"control_endpoint,omitempty"`
 	StateRestore      *StateRestore          `protobuf:"bytes,10,opt,name=state_restore,json=stateRestore,proto3" json:"state_restore,omitempty"`
+	RuleDiagnostic    *RuleDiagnosticTask    `protobuf:"bytes,11,opt,name=rule_diagnostic,json=ruleDiagnostic,proto3" json:"rule_diagnostic,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1672,6 +1754,309 @@ func (x *ControlMessage) GetStateRestore() *StateRestore {
 	return nil
 }
 
+func (x *ControlMessage) GetRuleDiagnostic() *RuleDiagnosticTask {
+	if x != nil {
+		return x.RuleDiagnostic
+	}
+	return nil
+}
+
+type RuleDiagnosticTask struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	RuleId         int64                  `protobuf:"varint,2,opt,name=rule_id,json=ruleId,proto3" json:"rule_id,omitempty"`
+	UserId         int64                  `protobuf:"varint,3,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	IngressNodeId  int64                  `protobuf:"varint,4,opt,name=ingress_node_id,json=ingressNodeId,proto3" json:"ingress_node_id,omitempty"`
+	Revision       int64                  `protobuf:"varint,5,opt,name=revision,proto3" json:"revision,omitempty"`
+	Target         string                 `protobuf:"bytes,6,opt,name=target,proto3" json:"target,omitempty"`
+	TargetOnly     bool                   `protobuf:"varint,7,opt,name=target_only,json=targetOnly,proto3" json:"target_only,omitempty"`
+	ProtectedHosts []string               `protobuf:"bytes,8,rep,name=protected_hosts,json=protectedHosts,proto3" json:"protected_hosts,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RuleDiagnosticTask) Reset() {
+	*x = RuleDiagnosticTask{}
+	mi := &file_api_control_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuleDiagnosticTask) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuleDiagnosticTask) ProtoMessage() {}
+
+func (x *RuleDiagnosticTask) ProtoReflect() protoreflect.Message {
+	mi := &file_api_control_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuleDiagnosticTask.ProtoReflect.Descriptor instead.
+func (*RuleDiagnosticTask) Descriptor() ([]byte, []int) {
+	return file_api_control_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *RuleDiagnosticTask) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *RuleDiagnosticTask) GetRuleId() int64 {
+	if x != nil {
+		return x.RuleId
+	}
+	return 0
+}
+
+func (x *RuleDiagnosticTask) GetUserId() int64 {
+	if x != nil {
+		return x.UserId
+	}
+	return 0
+}
+
+func (x *RuleDiagnosticTask) GetIngressNodeId() int64 {
+	if x != nil {
+		return x.IngressNodeId
+	}
+	return 0
+}
+
+func (x *RuleDiagnosticTask) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *RuleDiagnosticTask) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
+}
+
+func (x *RuleDiagnosticTask) GetTargetOnly() bool {
+	if x != nil {
+		return x.TargetOnly
+	}
+	return false
+}
+
+func (x *RuleDiagnosticTask) GetProtectedHosts() []string {
+	if x != nil {
+		return x.ProtectedHosts
+	}
+	return nil
+}
+
+type DiagnosticPingReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Received      bool                   `protobuf:"varint,1,opt,name=received,proto3" json:"received,omitempty"`
+	ElapsedMs     int32                  `protobuf:"varint,2,opt,name=elapsed_ms,json=elapsedMs,proto3" json:"elapsed_ms,omitempty"`
+	HopLimit      int32                  `protobuf:"varint,3,opt,name=hop_limit,json=hopLimit,proto3" json:"hop_limit,omitempty"`
+	Bytes         int32                  `protobuf:"varint,4,opt,name=bytes,proto3" json:"bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DiagnosticPingReply) Reset() {
+	*x = DiagnosticPingReply{}
+	mi := &file_api_control_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DiagnosticPingReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DiagnosticPingReply) ProtoMessage() {}
+
+func (x *DiagnosticPingReply) ProtoReflect() protoreflect.Message {
+	mi := &file_api_control_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DiagnosticPingReply.ProtoReflect.Descriptor instead.
+func (*DiagnosticPingReply) Descriptor() ([]byte, []int) {
+	return file_api_control_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *DiagnosticPingReply) GetReceived() bool {
+	if x != nil {
+		return x.Received
+	}
+	return false
+}
+
+func (x *DiagnosticPingReply) GetElapsedMs() int32 {
+	if x != nil {
+		return x.ElapsedMs
+	}
+	return 0
+}
+
+func (x *DiagnosticPingReply) GetHopLimit() int32 {
+	if x != nil {
+		return x.HopLimit
+	}
+	return 0
+}
+
+func (x *DiagnosticPingReply) GetBytes() int32 {
+	if x != nil {
+		return x.Bytes
+	}
+	return 0
+}
+
+type DiagnosticCheck struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Status        DiagnosticStatus       `protobuf:"varint,1,opt,name=status,proto3,enum=nekopass.v1.DiagnosticStatus" json:"status,omitempty"`
+	PingReplies   []*DiagnosticPingReply `protobuf:"bytes,3,rep,name=ping_replies,json=pingReplies,proto3" json:"ping_replies,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DiagnosticCheck) Reset() {
+	*x = DiagnosticCheck{}
+	mi := &file_api_control_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DiagnosticCheck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DiagnosticCheck) ProtoMessage() {}
+
+func (x *DiagnosticCheck) ProtoReflect() protoreflect.Message {
+	mi := &file_api_control_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DiagnosticCheck.ProtoReflect.Descriptor instead.
+func (*DiagnosticCheck) Descriptor() ([]byte, []int) {
+	return file_api_control_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *DiagnosticCheck) GetStatus() DiagnosticStatus {
+	if x != nil {
+		return x.Status
+	}
+	return DiagnosticStatus_DIAGNOSTIC_SKIPPED
+}
+
+func (x *DiagnosticCheck) GetPingReplies() []*DiagnosticPingReply {
+	if x != nil {
+		return x.PingReplies
+	}
+	return nil
+}
+
+type RuleDiagnosticResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Ingress       *DiagnosticCheck       `protobuf:"bytes,2,opt,name=ingress,proto3" json:"ingress,omitempty"`
+	Tunnel        *DiagnosticCheck       `protobuf:"bytes,3,opt,name=tunnel,proto3" json:"tunnel,omitempty"`
+	Target        *DiagnosticCheck       `protobuf:"bytes,4,opt,name=target,proto3" json:"target,omitempty"`
+	EgressNodeId  int64                  `protobuf:"varint,5,opt,name=egress_node_id,json=egressNodeId,proto3" json:"egress_node_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RuleDiagnosticResult) Reset() {
+	*x = RuleDiagnosticResult{}
+	mi := &file_api_control_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuleDiagnosticResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuleDiagnosticResult) ProtoMessage() {}
+
+func (x *RuleDiagnosticResult) ProtoReflect() protoreflect.Message {
+	mi := &file_api_control_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuleDiagnosticResult.ProtoReflect.Descriptor instead.
+func (*RuleDiagnosticResult) Descriptor() ([]byte, []int) {
+	return file_api_control_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *RuleDiagnosticResult) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *RuleDiagnosticResult) GetIngress() *DiagnosticCheck {
+	if x != nil {
+		return x.Ingress
+	}
+	return nil
+}
+
+func (x *RuleDiagnosticResult) GetTunnel() *DiagnosticCheck {
+	if x != nil {
+		return x.Tunnel
+	}
+	return nil
+}
+
+func (x *RuleDiagnosticResult) GetTarget() *DiagnosticCheck {
+	if x != nil {
+		return x.Target
+	}
+	return nil
+}
+
+func (x *RuleDiagnosticResult) GetEgressNodeId() int64 {
+	if x != nil {
+		return x.EgressNodeId
+	}
+	return 0
+}
+
 type UserStateBaseline struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	UserId             int64                  `protobuf:"varint,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
@@ -1689,7 +2074,7 @@ type UserStateBaseline struct {
 
 func (x *UserStateBaseline) Reset() {
 	*x = UserStateBaseline{}
-	mi := &file_api_control_proto_msgTypes[15]
+	mi := &file_api_control_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1701,7 +2086,7 @@ func (x *UserStateBaseline) String() string {
 func (*UserStateBaseline) ProtoMessage() {}
 
 func (x *UserStateBaseline) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[15]
+	mi := &file_api_control_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1714,7 +2099,7 @@ func (x *UserStateBaseline) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserStateBaseline.ProtoReflect.Descriptor instead.
 func (*UserStateBaseline) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{15}
+	return file_api_control_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *UserStateBaseline) GetUserId() int64 {
@@ -1791,7 +2176,7 @@ type StateRestore struct {
 
 func (x *StateRestore) Reset() {
 	*x = StateRestore{}
-	mi := &file_api_control_proto_msgTypes[16]
+	mi := &file_api_control_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1803,7 +2188,7 @@ func (x *StateRestore) String() string {
 func (*StateRestore) ProtoMessage() {}
 
 func (x *StateRestore) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[16]
+	mi := &file_api_control_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1816,7 +2201,7 @@ func (x *StateRestore) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateRestore.ProtoReflect.Descriptor instead.
 func (*StateRestore) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{16}
+	return file_api_control_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *StateRestore) GetInstanceId() string {
@@ -1850,7 +2235,7 @@ type UpdateRequest struct {
 
 func (x *UpdateRequest) Reset() {
 	*x = UpdateRequest{}
-	mi := &file_api_control_proto_msgTypes[17]
+	mi := &file_api_control_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1862,7 +2247,7 @@ func (x *UpdateRequest) String() string {
 func (*UpdateRequest) ProtoMessage() {}
 
 func (x *UpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[17]
+	mi := &file_api_control_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1875,7 +2260,7 @@ func (x *UpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateRequest.ProtoReflect.Descriptor instead.
 func (*UpdateRequest) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{17}
+	return file_api_control_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *UpdateRequest) GetGeneration() int64 {
@@ -1904,7 +2289,7 @@ type UpdateStatus struct {
 
 func (x *UpdateStatus) Reset() {
 	*x = UpdateStatus{}
-	mi := &file_api_control_proto_msgTypes[18]
+	mi := &file_api_control_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1916,7 +2301,7 @@ func (x *UpdateStatus) String() string {
 func (*UpdateStatus) ProtoMessage() {}
 
 func (x *UpdateStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[18]
+	mi := &file_api_control_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1929,7 +2314,7 @@ func (x *UpdateStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateStatus.ProtoReflect.Descriptor instead.
 func (*UpdateStatus) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{18}
+	return file_api_control_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *UpdateStatus) GetGeneration() int64 {
@@ -2001,7 +2386,7 @@ type NodeConfig struct {
 
 func (x *NodeConfig) Reset() {
 	*x = NodeConfig{}
-	mi := &file_api_control_proto_msgTypes[19]
+	mi := &file_api_control_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2013,7 +2398,7 @@ func (x *NodeConfig) String() string {
 func (*NodeConfig) ProtoMessage() {}
 
 func (x *NodeConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[19]
+	mi := &file_api_control_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2026,7 +2411,7 @@ func (x *NodeConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeConfig.ProtoReflect.Descriptor instead.
 func (*NodeConfig) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{19}
+	return file_api_control_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *NodeConfig) GetEnabled() bool {
@@ -2283,7 +2668,7 @@ type IPRecoveryConfig struct {
 
 func (x *IPRecoveryConfig) Reset() {
 	*x = IPRecoveryConfig{}
-	mi := &file_api_control_proto_msgTypes[20]
+	mi := &file_api_control_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2295,7 +2680,7 @@ func (x *IPRecoveryConfig) String() string {
 func (*IPRecoveryConfig) ProtoMessage() {}
 
 func (x *IPRecoveryConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[20]
+	mi := &file_api_control_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2308,7 +2693,7 @@ func (x *IPRecoveryConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IPRecoveryConfig.ProtoReflect.Descriptor instead.
 func (*IPRecoveryConfig) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{20}
+	return file_api_control_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *IPRecoveryConfig) GetEnabled() bool {
@@ -2438,7 +2823,7 @@ type IPRecoveryStatus struct {
 
 func (x *IPRecoveryStatus) Reset() {
 	*x = IPRecoveryStatus{}
-	mi := &file_api_control_proto_msgTypes[21]
+	mi := &file_api_control_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2450,7 +2835,7 @@ func (x *IPRecoveryStatus) String() string {
 func (*IPRecoveryStatus) ProtoMessage() {}
 
 func (x *IPRecoveryStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[21]
+	mi := &file_api_control_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2463,7 +2848,7 @@ func (x *IPRecoveryStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IPRecoveryStatus.ProtoReflect.Descriptor instead.
 func (*IPRecoveryStatus) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{21}
+	return file_api_control_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *IPRecoveryStatus) GetGeneration() int64 {
@@ -2586,7 +2971,7 @@ type DDNSConfig struct {
 
 func (x *DDNSConfig) Reset() {
 	*x = DDNSConfig{}
-	mi := &file_api_control_proto_msgTypes[22]
+	mi := &file_api_control_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2598,7 +2983,7 @@ func (x *DDNSConfig) String() string {
 func (*DDNSConfig) ProtoMessage() {}
 
 func (x *DDNSConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[22]
+	mi := &file_api_control_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2611,7 +2996,7 @@ func (x *DDNSConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DDNSConfig.ProtoReflect.Descriptor instead.
 func (*DDNSConfig) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{22}
+	return file_api_control_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *DDNSConfig) GetEnabled() bool {
@@ -2729,7 +3114,7 @@ type DDNSStatus struct {
 
 func (x *DDNSStatus) Reset() {
 	*x = DDNSStatus{}
-	mi := &file_api_control_proto_msgTypes[23]
+	mi := &file_api_control_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2741,7 +3126,7 @@ func (x *DDNSStatus) String() string {
 func (*DDNSStatus) ProtoMessage() {}
 
 func (x *DDNSStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[23]
+	mi := &file_api_control_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2754,7 +3139,7 @@ func (x *DDNSStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DDNSStatus.ProtoReflect.Descriptor instead.
 func (*DDNSStatus) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{23}
+	return file_api_control_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *DDNSStatus) GetGeneration() int64 {
@@ -2830,7 +3215,7 @@ type RandomConfig struct {
 
 func (x *RandomConfig) Reset() {
 	*x = RandomConfig{}
-	mi := &file_api_control_proto_msgTypes[24]
+	mi := &file_api_control_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2842,7 +3227,7 @@ func (x *RandomConfig) String() string {
 func (*RandomConfig) ProtoMessage() {}
 
 func (x *RandomConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[24]
+	mi := &file_api_control_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2855,7 +3240,7 @@ func (x *RandomConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RandomConfig.ProtoReflect.Descriptor instead.
 func (*RandomConfig) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{24}
+	return file_api_control_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *RandomConfig) GetCipher() string {
@@ -2884,7 +3269,7 @@ type QUICPaddingConfig struct {
 
 func (x *QUICPaddingConfig) Reset() {
 	*x = QUICPaddingConfig{}
-	mi := &file_api_control_proto_msgTypes[25]
+	mi := &file_api_control_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2896,7 +3281,7 @@ func (x *QUICPaddingConfig) String() string {
 func (*QUICPaddingConfig) ProtoMessage() {}
 
 func (x *QUICPaddingConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[25]
+	mi := &file_api_control_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2909,7 +3294,7 @@ func (x *QUICPaddingConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QUICPaddingConfig.ProtoReflect.Descriptor instead.
 func (*QUICPaddingConfig) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{25}
+	return file_api_control_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *QUICPaddingConfig) GetEnabled() bool {
@@ -2962,7 +3347,7 @@ type TLSClientConfig struct {
 
 func (x *TLSClientConfig) Reset() {
 	*x = TLSClientConfig{}
-	mi := &file_api_control_proto_msgTypes[26]
+	mi := &file_api_control_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2974,7 +3359,7 @@ func (x *TLSClientConfig) String() string {
 func (*TLSClientConfig) ProtoMessage() {}
 
 func (x *TLSClientConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[26]
+	mi := &file_api_control_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2987,7 +3372,7 @@ func (x *TLSClientConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TLSClientConfig.ProtoReflect.Descriptor instead.
 func (*TLSClientConfig) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{26}
+	return file_api_control_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *TLSClientConfig) GetServerName() string {
@@ -3112,7 +3497,7 @@ type TLSServerConfig struct {
 
 func (x *TLSServerConfig) Reset() {
 	*x = TLSServerConfig{}
-	mi := &file_api_control_proto_msgTypes[27]
+	mi := &file_api_control_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3124,7 +3509,7 @@ func (x *TLSServerConfig) String() string {
 func (*TLSServerConfig) ProtoMessage() {}
 
 func (x *TLSServerConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[27]
+	mi := &file_api_control_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3137,7 +3522,7 @@ func (x *TLSServerConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TLSServerConfig.ProtoReflect.Descriptor instead.
 func (*TLSServerConfig) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{27}
+	return file_api_control_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *TLSServerConfig) GetServerName() string {
@@ -3265,7 +3650,7 @@ type ACMEChallenge struct {
 
 func (x *ACMEChallenge) Reset() {
 	*x = ACMEChallenge{}
-	mi := &file_api_control_proto_msgTypes[28]
+	mi := &file_api_control_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3277,7 +3662,7 @@ func (x *ACMEChallenge) String() string {
 func (*ACMEChallenge) ProtoMessage() {}
 
 func (x *ACMEChallenge) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[28]
+	mi := &file_api_control_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3290,7 +3675,7 @@ func (x *ACMEChallenge) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ACMEChallenge.ProtoReflect.Descriptor instead.
 func (*ACMEChallenge) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{28}
+	return file_api_control_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ACMEChallenge) GetDomain() string {
@@ -3364,7 +3749,7 @@ type Probe struct {
 
 func (x *Probe) Reset() {
 	*x = Probe{}
-	mi := &file_api_control_proto_msgTypes[29]
+	mi := &file_api_control_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3376,7 +3761,7 @@ func (x *Probe) String() string {
 func (*Probe) ProtoMessage() {}
 
 func (x *Probe) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[29]
+	mi := &file_api_control_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3389,7 +3774,7 @@ func (x *Probe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Probe.ProtoReflect.Descriptor instead.
 func (*Probe) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{29}
+	return file_api_control_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *Probe) GetSampledAt() int64 {
@@ -3599,7 +3984,7 @@ type InterfaceTraffic struct {
 
 func (x *InterfaceTraffic) Reset() {
 	*x = InterfaceTraffic{}
-	mi := &file_api_control_proto_msgTypes[30]
+	mi := &file_api_control_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3611,7 +3996,7 @@ func (x *InterfaceTraffic) String() string {
 func (*InterfaceTraffic) ProtoMessage() {}
 
 func (x *InterfaceTraffic) ProtoReflect() protoreflect.Message {
-	mi := &file_api_control_proto_msgTypes[30]
+	mi := &file_api_control_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3624,7 +4009,7 @@ func (x *InterfaceTraffic) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InterfaceTraffic.ProtoReflect.Descriptor instead.
 func (*InterfaceTraffic) Descriptor() ([]byte, []int) {
-	return file_api_control_proto_rawDescGZIP(), []int{30}
+	return file_api_control_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *InterfaceTraffic) GetName() string {
@@ -3665,7 +4050,7 @@ const file_api_control_proto_rawDesc = "" +
 	"\rcharged_bytes\x18\b \x01(\x03R\fchargedBytes\">\n" +
 	"\tRuleUsage\x12\x17\n" +
 	"\arule_id\x18\x01 \x01(\x03R\x06ruleId\x12\x18\n" +
-	"\atraffic\x18\x02 \x01(\x03R\atraffic\"\x8b\x06\n" +
+	"\atraffic\x18\x02 \x01(\x03R\atraffic\"\xd7\x06\n" +
 	"\fAgentMessage\x12(\n" +
 	"\x05usage\x18\x01 \x03(\v2\x12.nekopass.v1.UsageR\x05usage\x125\n" +
 	"\n" +
@@ -3687,7 +4072,8 @@ const file_api_control_proto_rawDesc = "" +
 	"\x10update_supported\x18\x0e \x01(\bR\x0fupdateSupported\x12#\n" +
 	"\rrestore_state\x18\x0f \x01(\bR\frestoreState\x128\n" +
 	"\tpublic_ip\x18\x10 \x01(\v2\x1b.nekopass.v1.PublicIPStatusR\bpublicIp\x12K\n" +
-	"\x12ip_recovery_status\x18\x11 \x01(\v2\x1d.nekopass.v1.IPRecoveryStatusR\x10ipRecoveryStatus\"[\n" +
+	"\x12ip_recovery_status\x18\x11 \x01(\v2\x1d.nekopass.v1.IPRecoveryStatusR\x10ipRecoveryStatus\x12J\n" +
+	"\x0frule_diagnostic\x18\x12 \x01(\v2!.nekopass.v1.RuleDiagnosticResultR\x0eruleDiagnostic\"[\n" +
 	"\x0ePublicIPStatus\x12\x12\n" +
 	"\x04ipv4\x18\x01 \x01(\tR\x04ipv4\x12\x12\n" +
 	"\x04ipv6\x18\x02 \x01(\tR\x04ipv6\x12!\n" +
@@ -3831,7 +4217,7 @@ const file_api_control_proto_rawDesc = "" +
 	"\vquota_epoch\x18\x05 \x01(\x03R\n" +
 	"quotaEpoch\x12!\n" +
 	"\fexpires_unix\x18\x06 \x01(\x03R\vexpiresUnix\x12\x1a\n" +
-	"\bprotocol\x18\a \x01(\tR\bprotocol\"\x8b\x04\n" +
+	"\bprotocol\x18\a \x01(\tR\bprotocol\"\xd5\x04\n" +
 	"\x0eControlMessage\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12-\n" +
 	"\x05users\x18\x02 \x03(\v2\x17.nekopass.v1.UserPolicyR\x05users\x12'\n" +
@@ -3843,7 +4229,33 @@ const file_api_control_proto_rawDesc = "" +
 	"\x06update\x18\b \x01(\v2\x1a.nekopass.v1.UpdateRequestR\x06update\x12)\n" +
 	"\x10control_endpoint\x18\t \x01(\tR\x0fcontrolEndpoint\x12>\n" +
 	"\rstate_restore\x18\n" +
-	" \x01(\v2\x19.nekopass.v1.StateRestoreR\fstateRestore\"\xb0\x02\n" +
+	" \x01(\v2\x19.nekopass.v1.StateRestoreR\fstateRestore\x12H\n" +
+	"\x0frule_diagnostic\x18\v \x01(\v2\x1f.nekopass.v1.RuleDiagnosticTaskR\x0eruleDiagnostic\"\xfc\x01\n" +
+	"\x12RuleDiagnosticTask\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\arule_id\x18\x02 \x01(\x03R\x06ruleId\x12\x17\n" +
+	"\auser_id\x18\x03 \x01(\x03R\x06userId\x12&\n" +
+	"\x0fingress_node_id\x18\x04 \x01(\x03R\ringressNodeId\x12\x1a\n" +
+	"\brevision\x18\x05 \x01(\x03R\brevision\x12\x16\n" +
+	"\x06target\x18\x06 \x01(\tR\x06target\x12\x1f\n" +
+	"\vtarget_only\x18\a \x01(\bR\n" +
+	"targetOnly\x12'\n" +
+	"\x0fprotected_hosts\x18\b \x03(\tR\x0eprotectedHosts\"\x83\x01\n" +
+	"\x13DiagnosticPingReply\x12\x1a\n" +
+	"\breceived\x18\x01 \x01(\bR\breceived\x12\x1d\n" +
+	"\n" +
+	"elapsed_ms\x18\x02 \x01(\x05R\telapsedMs\x12\x1b\n" +
+	"\thop_limit\x18\x03 \x01(\x05R\bhopLimit\x12\x14\n" +
+	"\x05bytes\x18\x04 \x01(\x05R\x05bytes\"\x93\x01\n" +
+	"\x0fDiagnosticCheck\x125\n" +
+	"\x06status\x18\x01 \x01(\x0e2\x1d.nekopass.v1.DiagnosticStatusR\x06status\x12C\n" +
+	"\fping_replies\x18\x03 \x03(\v2 .nekopass.v1.DiagnosticPingReplyR\vpingRepliesJ\x04\b\x02\x10\x03\"\xf0\x01\n" +
+	"\x14RuleDiagnosticResult\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x126\n" +
+	"\aingress\x18\x02 \x01(\v2\x1c.nekopass.v1.DiagnosticCheckR\aingress\x124\n" +
+	"\x06tunnel\x18\x03 \x01(\v2\x1c.nekopass.v1.DiagnosticCheckR\x06tunnel\x124\n" +
+	"\x06target\x18\x04 \x01(\v2\x1c.nekopass.v1.DiagnosticCheckR\x06target\x12$\n" +
+	"\x0eegress_node_id\x18\x05 \x01(\x03R\fegressNodeId\"\xb0\x02\n" +
 	"\x11UserStateBaseline\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\x03R\x06userId\x12\x1f\n" +
 	"\vquota_epoch\x18\x02 \x01(\x03R\n" +
@@ -4088,7 +4500,20 @@ const file_api_control_proto_rawDesc = "" +
 	"\x10InterfaceTraffic\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\brx_bytes\x18\x02 \x01(\x03R\arxBytes\x12\x19\n" +
-	"\btx_bytes\x18\x03 \x01(\x03R\atxBytes2P\n" +
+	"\btx_bytes\x18\x03 \x01(\x03R\atxBytes*\xae\x02\n" +
+	"\x10DiagnosticStatus\x12\x16\n" +
+	"\x12DIAGNOSTIC_SKIPPED\x10\x00\x12\x11\n" +
+	"\rDIAGNOSTIC_OK\x10\x01\x12\x1c\n" +
+	"\x18DIAGNOSTIC_NOT_LISTENING\x10\x02\x12\x16\n" +
+	"\x12DIAGNOSTIC_CHANGED\x10\x03\x12\x1a\n" +
+	"\x16DIAGNOSTIC_UNAVAILABLE\x10\x04\x12\x16\n" +
+	"\x12DIAGNOSTIC_TIMEOUT\x10\x05\x12\x15\n" +
+	"\x11DIAGNOSTIC_POLICY\x10\x06\x12\x12\n" +
+	"\x0eDIAGNOSTIC_DNS\x10\a\x12\x18\n" +
+	"\x14DIAGNOSTIC_OLD_AGENT\x10\n" +
+	"\x12\x13\n" +
+	"\x0fDIAGNOSTIC_BUSY\x10\v\x12\x1f\n" +
+	"\x1bDIAGNOSTIC_PING_UNAVAILABLE\x10\f\"\x04\b\b\x10\b\"\x04\b\t\x10\t2P\n" +
 	"\aControl\x12E\n" +
 	"\aConnect\x12\x19.nekopass.v1.AgentMessage\x1a\x1b.nekopass.v1.ControlMessage(\x010\x01B0Z.github.com/nekopass/nekopass/internal/protocolb\x06proto3"
 
@@ -4104,88 +4529,101 @@ func file_api_control_proto_rawDescGZIP() []byte {
 	return file_api_control_proto_rawDescData
 }
 
-var file_api_control_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
+var file_api_control_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_api_control_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
 var file_api_control_proto_goTypes = []any{
-	(*Usage)(nil),             // 0: nekopass.v1.Usage
-	(*RuleUsage)(nil),         // 1: nekopass.v1.RuleUsage
-	(*AgentMessage)(nil),      // 2: nekopass.v1.AgentMessage
-	(*PublicIPStatus)(nil),    // 3: nekopass.v1.PublicIPStatus
-	(*UserPolicy)(nil),        // 4: nekopass.v1.UserPolicy
-	(*Rule)(nil),              // 5: nekopass.v1.Rule
-	(*EgressPeer)(nil),        // 6: nekopass.v1.EgressPeer
-	(*OriginTLSConfig)(nil),   // 7: nekopass.v1.OriginTLSConfig
-	(*SharedTLSInbound)(nil),  // 8: nekopass.v1.SharedTLSInbound
-	(*ACMEHTTPEndpoint)(nil),  // 9: nekopass.v1.ACMEHTTPEndpoint
-	(*TunnelLink)(nil),        // 10: nekopass.v1.TunnelLink
-	(*TunnelCongestion)(nil),  // 11: nekopass.v1.TunnelCongestion
-	(*MuxConfig)(nil),         // 12: nekopass.v1.MuxConfig
-	(*EgressRule)(nil),        // 13: nekopass.v1.EgressRule
-	(*ControlMessage)(nil),    // 14: nekopass.v1.ControlMessage
-	(*UserStateBaseline)(nil), // 15: nekopass.v1.UserStateBaseline
-	(*StateRestore)(nil),      // 16: nekopass.v1.StateRestore
-	(*UpdateRequest)(nil),     // 17: nekopass.v1.UpdateRequest
-	(*UpdateStatus)(nil),      // 18: nekopass.v1.UpdateStatus
-	(*NodeConfig)(nil),        // 19: nekopass.v1.NodeConfig
-	(*IPRecoveryConfig)(nil),  // 20: nekopass.v1.IPRecoveryConfig
-	(*IPRecoveryStatus)(nil),  // 21: nekopass.v1.IPRecoveryStatus
-	(*DDNSConfig)(nil),        // 22: nekopass.v1.DDNSConfig
-	(*DDNSStatus)(nil),        // 23: nekopass.v1.DDNSStatus
-	(*RandomConfig)(nil),      // 24: nekopass.v1.RandomConfig
-	(*QUICPaddingConfig)(nil), // 25: nekopass.v1.QUICPaddingConfig
-	(*TLSClientConfig)(nil),   // 26: nekopass.v1.TLSClientConfig
-	(*TLSServerConfig)(nil),   // 27: nekopass.v1.TLSServerConfig
-	(*ACMEChallenge)(nil),     // 28: nekopass.v1.ACMEChallenge
-	(*Probe)(nil),             // 29: nekopass.v1.Probe
-	(*InterfaceTraffic)(nil),  // 30: nekopass.v1.InterfaceTraffic
+	(DiagnosticStatus)(0),        // 0: nekopass.v1.DiagnosticStatus
+	(*Usage)(nil),                // 1: nekopass.v1.Usage
+	(*RuleUsage)(nil),            // 2: nekopass.v1.RuleUsage
+	(*AgentMessage)(nil),         // 3: nekopass.v1.AgentMessage
+	(*PublicIPStatus)(nil),       // 4: nekopass.v1.PublicIPStatus
+	(*UserPolicy)(nil),           // 5: nekopass.v1.UserPolicy
+	(*Rule)(nil),                 // 6: nekopass.v1.Rule
+	(*EgressPeer)(nil),           // 7: nekopass.v1.EgressPeer
+	(*OriginTLSConfig)(nil),      // 8: nekopass.v1.OriginTLSConfig
+	(*SharedTLSInbound)(nil),     // 9: nekopass.v1.SharedTLSInbound
+	(*ACMEHTTPEndpoint)(nil),     // 10: nekopass.v1.ACMEHTTPEndpoint
+	(*TunnelLink)(nil),           // 11: nekopass.v1.TunnelLink
+	(*TunnelCongestion)(nil),     // 12: nekopass.v1.TunnelCongestion
+	(*MuxConfig)(nil),            // 13: nekopass.v1.MuxConfig
+	(*EgressRule)(nil),           // 14: nekopass.v1.EgressRule
+	(*ControlMessage)(nil),       // 15: nekopass.v1.ControlMessage
+	(*RuleDiagnosticTask)(nil),   // 16: nekopass.v1.RuleDiagnosticTask
+	(*DiagnosticPingReply)(nil),  // 17: nekopass.v1.DiagnosticPingReply
+	(*DiagnosticCheck)(nil),      // 18: nekopass.v1.DiagnosticCheck
+	(*RuleDiagnosticResult)(nil), // 19: nekopass.v1.RuleDiagnosticResult
+	(*UserStateBaseline)(nil),    // 20: nekopass.v1.UserStateBaseline
+	(*StateRestore)(nil),         // 21: nekopass.v1.StateRestore
+	(*UpdateRequest)(nil),        // 22: nekopass.v1.UpdateRequest
+	(*UpdateStatus)(nil),         // 23: nekopass.v1.UpdateStatus
+	(*NodeConfig)(nil),           // 24: nekopass.v1.NodeConfig
+	(*IPRecoveryConfig)(nil),     // 25: nekopass.v1.IPRecoveryConfig
+	(*IPRecoveryStatus)(nil),     // 26: nekopass.v1.IPRecoveryStatus
+	(*DDNSConfig)(nil),           // 27: nekopass.v1.DDNSConfig
+	(*DDNSStatus)(nil),           // 28: nekopass.v1.DDNSStatus
+	(*RandomConfig)(nil),         // 29: nekopass.v1.RandomConfig
+	(*QUICPaddingConfig)(nil),    // 30: nekopass.v1.QUICPaddingConfig
+	(*TLSClientConfig)(nil),      // 31: nekopass.v1.TLSClientConfig
+	(*TLSServerConfig)(nil),      // 32: nekopass.v1.TLSServerConfig
+	(*ACMEChallenge)(nil),        // 33: nekopass.v1.ACMEChallenge
+	(*Probe)(nil),                // 34: nekopass.v1.Probe
+	(*InterfaceTraffic)(nil),     // 35: nekopass.v1.InterfaceTraffic
 }
 var file_api_control_proto_depIdxs = []int32{
-	0,  // 0: nekopass.v1.AgentMessage.usage:type_name -> nekopass.v1.Usage
-	1,  // 1: nekopass.v1.AgentMessage.rule_usage:type_name -> nekopass.v1.RuleUsage
-	29, // 2: nekopass.v1.AgentMessage.probe:type_name -> nekopass.v1.Probe
-	23, // 3: nekopass.v1.AgentMessage.ddns_status:type_name -> nekopass.v1.DDNSStatus
-	18, // 4: nekopass.v1.AgentMessage.update_status:type_name -> nekopass.v1.UpdateStatus
-	3,  // 5: nekopass.v1.AgentMessage.public_ip:type_name -> nekopass.v1.PublicIPStatus
-	21, // 6: nekopass.v1.AgentMessage.ip_recovery_status:type_name -> nekopass.v1.IPRecoveryStatus
-	26, // 7: nekopass.v1.Rule.tls:type_name -> nekopass.v1.TLSClientConfig
-	7,  // 8: nekopass.v1.Rule.origin_tls:type_name -> nekopass.v1.OriginTLSConfig
-	6,  // 9: nekopass.v1.Rule.egress_peers:type_name -> nekopass.v1.EgressPeer
-	24, // 10: nekopass.v1.Rule.random:type_name -> nekopass.v1.RandomConfig
-	11, // 11: nekopass.v1.Rule.congestion:type_name -> nekopass.v1.TunnelCongestion
-	12, // 12: nekopass.v1.Rule.mux:type_name -> nekopass.v1.MuxConfig
-	26, // 13: nekopass.v1.EgressPeer.tls:type_name -> nekopass.v1.TLSClientConfig
-	24, // 14: nekopass.v1.EgressPeer.random:type_name -> nekopass.v1.RandomConfig
-	11, // 15: nekopass.v1.EgressPeer.congestion:type_name -> nekopass.v1.TunnelCongestion
-	12, // 16: nekopass.v1.EgressPeer.mux:type_name -> nekopass.v1.MuxConfig
-	28, // 17: nekopass.v1.ACMEHTTPEndpoint.challenges:type_name -> nekopass.v1.ACMEChallenge
-	11, // 18: nekopass.v1.TunnelLink.congestion:type_name -> nekopass.v1.TunnelCongestion
-	4,  // 19: nekopass.v1.ControlMessage.users:type_name -> nekopass.v1.UserPolicy
-	5,  // 20: nekopass.v1.ControlMessage.rules:type_name -> nekopass.v1.Rule
-	19, // 21: nekopass.v1.ControlMessage.node:type_name -> nekopass.v1.NodeConfig
-	0,  // 22: nekopass.v1.ControlMessage.acknowledged_usage:type_name -> nekopass.v1.Usage
-	10, // 23: nekopass.v1.ControlMessage.tunnel_links:type_name -> nekopass.v1.TunnelLink
-	13, // 24: nekopass.v1.ControlMessage.egress_rules:type_name -> nekopass.v1.EgressRule
-	17, // 25: nekopass.v1.ControlMessage.update:type_name -> nekopass.v1.UpdateRequest
-	16, // 26: nekopass.v1.ControlMessage.state_restore:type_name -> nekopass.v1.StateRestore
-	15, // 27: nekopass.v1.StateRestore.users:type_name -> nekopass.v1.UserStateBaseline
-	1,  // 28: nekopass.v1.StateRestore.rules:type_name -> nekopass.v1.RuleUsage
-	27, // 29: nekopass.v1.NodeConfig.tls:type_name -> nekopass.v1.TLSServerConfig
-	22, // 30: nekopass.v1.NodeConfig.ddns:type_name -> nekopass.v1.DDNSConfig
-	20, // 31: nekopass.v1.NodeConfig.ip_recovery:type_name -> nekopass.v1.IPRecoveryConfig
-	8,  // 32: nekopass.v1.NodeConfig.tls_inbounds:type_name -> nekopass.v1.SharedTLSInbound
-	9,  // 33: nekopass.v1.NodeConfig.acme_http:type_name -> nekopass.v1.ACMEHTTPEndpoint
-	24, // 34: nekopass.v1.NodeConfig.random:type_name -> nekopass.v1.RandomConfig
-	12, // 35: nekopass.v1.NodeConfig.mux:type_name -> nekopass.v1.MuxConfig
-	25, // 36: nekopass.v1.TLSClientConfig.quic_padding:type_name -> nekopass.v1.QUICPaddingConfig
-	28, // 37: nekopass.v1.TLSServerConfig.challenges:type_name -> nekopass.v1.ACMEChallenge
-	25, // 38: nekopass.v1.TLSServerConfig.quic_padding:type_name -> nekopass.v1.QUICPaddingConfig
-	30, // 39: nekopass.v1.Probe.network_counters:type_name -> nekopass.v1.InterfaceTraffic
-	2,  // 40: nekopass.v1.Control.Connect:input_type -> nekopass.v1.AgentMessage
-	14, // 41: nekopass.v1.Control.Connect:output_type -> nekopass.v1.ControlMessage
-	41, // [41:42] is the sub-list for method output_type
-	40, // [40:41] is the sub-list for method input_type
-	40, // [40:40] is the sub-list for extension type_name
-	40, // [40:40] is the sub-list for extension extendee
-	0,  // [0:40] is the sub-list for field type_name
+	1,  // 0: nekopass.v1.AgentMessage.usage:type_name -> nekopass.v1.Usage
+	2,  // 1: nekopass.v1.AgentMessage.rule_usage:type_name -> nekopass.v1.RuleUsage
+	34, // 2: nekopass.v1.AgentMessage.probe:type_name -> nekopass.v1.Probe
+	28, // 3: nekopass.v1.AgentMessage.ddns_status:type_name -> nekopass.v1.DDNSStatus
+	23, // 4: nekopass.v1.AgentMessage.update_status:type_name -> nekopass.v1.UpdateStatus
+	4,  // 5: nekopass.v1.AgentMessage.public_ip:type_name -> nekopass.v1.PublicIPStatus
+	26, // 6: nekopass.v1.AgentMessage.ip_recovery_status:type_name -> nekopass.v1.IPRecoveryStatus
+	19, // 7: nekopass.v1.AgentMessage.rule_diagnostic:type_name -> nekopass.v1.RuleDiagnosticResult
+	31, // 8: nekopass.v1.Rule.tls:type_name -> nekopass.v1.TLSClientConfig
+	8,  // 9: nekopass.v1.Rule.origin_tls:type_name -> nekopass.v1.OriginTLSConfig
+	7,  // 10: nekopass.v1.Rule.egress_peers:type_name -> nekopass.v1.EgressPeer
+	29, // 11: nekopass.v1.Rule.random:type_name -> nekopass.v1.RandomConfig
+	12, // 12: nekopass.v1.Rule.congestion:type_name -> nekopass.v1.TunnelCongestion
+	13, // 13: nekopass.v1.Rule.mux:type_name -> nekopass.v1.MuxConfig
+	31, // 14: nekopass.v1.EgressPeer.tls:type_name -> nekopass.v1.TLSClientConfig
+	29, // 15: nekopass.v1.EgressPeer.random:type_name -> nekopass.v1.RandomConfig
+	12, // 16: nekopass.v1.EgressPeer.congestion:type_name -> nekopass.v1.TunnelCongestion
+	13, // 17: nekopass.v1.EgressPeer.mux:type_name -> nekopass.v1.MuxConfig
+	33, // 18: nekopass.v1.ACMEHTTPEndpoint.challenges:type_name -> nekopass.v1.ACMEChallenge
+	12, // 19: nekopass.v1.TunnelLink.congestion:type_name -> nekopass.v1.TunnelCongestion
+	5,  // 20: nekopass.v1.ControlMessage.users:type_name -> nekopass.v1.UserPolicy
+	6,  // 21: nekopass.v1.ControlMessage.rules:type_name -> nekopass.v1.Rule
+	24, // 22: nekopass.v1.ControlMessage.node:type_name -> nekopass.v1.NodeConfig
+	1,  // 23: nekopass.v1.ControlMessage.acknowledged_usage:type_name -> nekopass.v1.Usage
+	11, // 24: nekopass.v1.ControlMessage.tunnel_links:type_name -> nekopass.v1.TunnelLink
+	14, // 25: nekopass.v1.ControlMessage.egress_rules:type_name -> nekopass.v1.EgressRule
+	22, // 26: nekopass.v1.ControlMessage.update:type_name -> nekopass.v1.UpdateRequest
+	21, // 27: nekopass.v1.ControlMessage.state_restore:type_name -> nekopass.v1.StateRestore
+	16, // 28: nekopass.v1.ControlMessage.rule_diagnostic:type_name -> nekopass.v1.RuleDiagnosticTask
+	0,  // 29: nekopass.v1.DiagnosticCheck.status:type_name -> nekopass.v1.DiagnosticStatus
+	17, // 30: nekopass.v1.DiagnosticCheck.ping_replies:type_name -> nekopass.v1.DiagnosticPingReply
+	18, // 31: nekopass.v1.RuleDiagnosticResult.ingress:type_name -> nekopass.v1.DiagnosticCheck
+	18, // 32: nekopass.v1.RuleDiagnosticResult.tunnel:type_name -> nekopass.v1.DiagnosticCheck
+	18, // 33: nekopass.v1.RuleDiagnosticResult.target:type_name -> nekopass.v1.DiagnosticCheck
+	20, // 34: nekopass.v1.StateRestore.users:type_name -> nekopass.v1.UserStateBaseline
+	2,  // 35: nekopass.v1.StateRestore.rules:type_name -> nekopass.v1.RuleUsage
+	32, // 36: nekopass.v1.NodeConfig.tls:type_name -> nekopass.v1.TLSServerConfig
+	27, // 37: nekopass.v1.NodeConfig.ddns:type_name -> nekopass.v1.DDNSConfig
+	25, // 38: nekopass.v1.NodeConfig.ip_recovery:type_name -> nekopass.v1.IPRecoveryConfig
+	9,  // 39: nekopass.v1.NodeConfig.tls_inbounds:type_name -> nekopass.v1.SharedTLSInbound
+	10, // 40: nekopass.v1.NodeConfig.acme_http:type_name -> nekopass.v1.ACMEHTTPEndpoint
+	29, // 41: nekopass.v1.NodeConfig.random:type_name -> nekopass.v1.RandomConfig
+	13, // 42: nekopass.v1.NodeConfig.mux:type_name -> nekopass.v1.MuxConfig
+	30, // 43: nekopass.v1.TLSClientConfig.quic_padding:type_name -> nekopass.v1.QUICPaddingConfig
+	33, // 44: nekopass.v1.TLSServerConfig.challenges:type_name -> nekopass.v1.ACMEChallenge
+	30, // 45: nekopass.v1.TLSServerConfig.quic_padding:type_name -> nekopass.v1.QUICPaddingConfig
+	35, // 46: nekopass.v1.Probe.network_counters:type_name -> nekopass.v1.InterfaceTraffic
+	3,  // 47: nekopass.v1.Control.Connect:input_type -> nekopass.v1.AgentMessage
+	15, // 48: nekopass.v1.Control.Connect:output_type -> nekopass.v1.ControlMessage
+	48, // [48:49] is the sub-list for method output_type
+	47, // [47:48] is the sub-list for method input_type
+	47, // [47:47] is the sub-list for extension type_name
+	47, // [47:47] is the sub-list for extension extendee
+	0,  // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_api_control_proto_init() }
@@ -4198,13 +4636,14 @@ func file_api_control_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_control_proto_rawDesc), len(file_api_control_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   31,
+			NumEnums:      1,
+			NumMessages:   35,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_api_control_proto_goTypes,
 		DependencyIndexes: file_api_control_proto_depIdxs,
+		EnumInfos:         file_api_control_proto_enumTypes,
 		MessageInfos:      file_api_control_proto_msgTypes,
 	}.Build()
 	File_api_control_proto = out.File

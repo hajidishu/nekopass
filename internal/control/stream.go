@@ -76,6 +76,9 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 		if report.ProtocolVersion >= 12 {
 			result.ControlEndpoint = s.Server.controlEndpoint()
 		}
+		if report.ProtocolVersion >= pb.RuleDiagnosticVersion {
+			result.RuleDiagnostic = s.Server.diagnostics.exchange(node.ID, result.Revision, report.RuleDiagnostic)
+		}
 		// gRPC checks its send limit after marshaling. Reject an oversized
 		// snapshot here rather than allocating that entire wire buffer on each
 		// reconnect before gRPC returns the same size-limit error.

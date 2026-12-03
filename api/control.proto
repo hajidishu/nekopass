@@ -33,6 +33,7 @@ message AgentMessage {
   bool restore_state = 15;
  PublicIPStatus public_ip = 16;
  IPRecoveryStatus ip_recovery_status = 17;
+ RuleDiagnosticResult rule_diagnostic = 18;
 }
 message PublicIPStatus {
  string ipv4 = 1;
@@ -138,6 +139,50 @@ message ControlMessage {
   UpdateRequest update = 8;
   string control_endpoint = 9;
   StateRestore state_restore = 10;
+  RuleDiagnosticTask rule_diagnostic = 11;
+}
+
+enum DiagnosticStatus {
+  DIAGNOSTIC_SKIPPED = 0;
+  DIAGNOSTIC_OK = 1;
+  DIAGNOSTIC_NOT_LISTENING = 2;
+  DIAGNOSTIC_CHANGED = 3;
+  DIAGNOSTIC_UNAVAILABLE = 4;
+  DIAGNOSTIC_TIMEOUT = 5;
+  DIAGNOSTIC_POLICY = 6;
+  DIAGNOSTIC_DNS = 7;
+  reserved 8, 9;
+  DIAGNOSTIC_OLD_AGENT = 10;
+  DIAGNOSTIC_BUSY = 11;
+  DIAGNOSTIC_PING_UNAVAILABLE = 12;
+}
+message RuleDiagnosticTask {
+  string id = 1;
+  int64 rule_id = 2;
+  int64 user_id = 3;
+  int64 ingress_node_id = 4;
+  int64 revision = 5;
+  string target = 6;
+  bool target_only = 7;
+  repeated string protected_hosts = 8;
+}
+message DiagnosticPingReply {
+  bool received = 1;
+  int32 elapsed_ms = 2;
+  int32 hop_limit = 3;
+  int32 bytes = 4;
+}
+message DiagnosticCheck {
+  DiagnosticStatus status = 1;
+  reserved 2;
+  repeated DiagnosticPingReply ping_replies = 3;
+}
+message RuleDiagnosticResult {
+  string id = 1;
+  DiagnosticCheck ingress = 2;
+  DiagnosticCheck tunnel = 3;
+  DiagnosticCheck target = 4;
+  int64 egress_node_id = 5;
 }
 
 message UserStateBaseline {
