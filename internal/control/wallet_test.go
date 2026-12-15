@@ -163,11 +163,12 @@ func TestWalletPurchaseIdempotencyAndCycleIsolation(t *testing.T) {
 		t.Fatal("late report replay rejected", e)
 	}
 	// Automatic monthly reset is idempotent, and missed months never accumulate quota.
-	now := time.Now()
+	today := time.Now().In(billingZone)
+	now := time.Date(today.Year(), today.Month(), 15, 12, 0, 0, 0, billingZone)
 	anchor := addBillingMonths(now, -3)
 	next := addBillingMonths(anchor, 1)
 	end := addBillingMonths(now, 9)
-	if _, e = p.Exec(ctx, "UPDATE users SET reset_anchor_at=$2,next_reset_at=$3,subscription_expires_at=$4,reset_index=1 WHERE id=$1", uid, anchor, next, end); e != nil {
+	if _, e = p.Exec(ctx, "UPDATE users SET billing_anchor_at=$2,next_reset_at=$3,subscription_expires_at=$4,reset_index=1 WHERE id=$1", uid, anchor, next, end); e != nil {
 		t.Fatal(e)
 	}
 	if e = s.resetDueSubscriptions(ctx, now); e != nil {
@@ -178,7 +179,14 @@ func TestWalletPurchaseIdempotencyAndCycleIsolation(t *testing.T) {
 	}
 	var after int64
 	p.QueryRow(ctx, "SELECT quota_epoch FROM users WHERE id=$1", uid).Scan(&after)
-	if after != epoch+1 {
-		t.Fatal("automatic reset ran more than once", after)
+	if after != epoch+3 {
+		t.Fatal("missed periods were not applied exactly once", after)
+	}
+	for i := int64(1); i <= 3; i++ {
+		var start int64
+		if err := p.QueryRow(ctx, "SELECT started_unix FROM usage_periods WHERE user_id=$1 AND epoch=$2", uid, epoch+i).Scan(&start); err != nil ||
+			start != addBillingMonths(anchor, int(i)).Unix() {
+			t.Fatal("missing billing period boundary", i, start, err)
+		}
 	}
 }

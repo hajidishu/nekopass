@@ -4,18 +4,91 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nekopass/nekopass/internal/store"
 )
+
+func TestBulkImportDoesNotBlockOtherRegistrationsAndRenewals(t *testing.T) {
+	f, _ := registrationFixture(t)
+	settings := defaultSettings()
+	settings.RegistrationEnabled = true
+	settings.RegistrationEmailVerification = false
+	settings.CaptchaMode = "off"
+	securityStatus(t, f.request(f.admin, "admin/settings", "PUT", settings), 200)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	var node int64
+	if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash) VALUES($1,$2) RETURNING id", Secret(), Secret()).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	testAuthorize(t, f.p, f.user, node)
+	t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", node) })
+	now := time.Now().Add(2 * time.Hour)
+	if _, err := f.p.Exec(ctx, `UPDATE users SET subscription_managed=true,subscription_expires_at=$3,
+ auto_renew_enabled=true,auto_renew_cycle='monthly',auto_renew_price_cents=1000,max_rules=500 WHERE id IN ($1,$2)`,
+		f.user, f.other, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.p.Exec(ctx, `UPDATE plans SET prices='{"monthly":1000}' WHERE id=$1`, f.otherPlan); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.p.Exec(ctx, "INSERT INTO wallet_accounts(user_id,balance_cents) VALUES($1,5000),($2,5000)", f.user, f.other); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := f.s.ruleTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	for i := range 500 {
+		_, err = putRule(ctx, tx, store.User{ID: f.user}, 0, RuleInput{
+			NodeID: node, ListenPort: 30000 + i, Targets: []string{"origin.example.test:80"}, Enabled: true,
+		})
+		if err != nil {
+			t.Fatalf("import item %d: %v", i+1, err)
+		}
+	}
+	email := Secret()[:12] + "@example.test"
+	t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM users WHERE username=$1", email) })
+	registration := f.raw(0, "register", "POST", fmt.Sprintf(`{"email":%q,"password":"fixture-password","confirm_password":"fixture-password"}`, email), func(r *http.Request) {
+		ctx, stop := context.WithTimeout(ctx, 2*time.Second)
+		t.Cleanup(stop)
+		*r = *r.WithContext(ctx)
+	})
+	securityStatus(t, registration, 201)
+	renewCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	if err = f.s.renewDueSubscriptions(renewCtx, now); err != nil {
+		t.Fatal(err)
+	}
+	var importer, other int64
+	if err = f.p.QueryRow(ctx, `SELECT (SELECT balance_cents FROM wallet_accounts WHERE user_id=$1),
+ (SELECT balance_cents FROM wallet_accounts WHERE user_id=$2)`, f.user, f.other).Scan(&importer, &other); err != nil || importer != 5000 || other != 4000 {
+		t.Fatal("background renewal blocked or skipped the wrong user", importer, other, err)
+	}
+	if err = tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.s.renewDueSubscriptions(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.p.QueryRow(ctx, "SELECT balance_cents FROM wallet_accounts WHERE user_id=$1", f.user).Scan(&importer); err != nil || importer != 4000 {
+		t.Fatal("busy user was not retried", importer, err)
+	}
+}
 
 func prepareAutoRenew(t *testing.T) (*securityFixture, time.Time) {
 	t.Helper()
 	f := newSecurityFixture(t)
 	now := time.Now().Add(2 * time.Hour).Truncate(time.Microsecond)
 	expiry := now.Add(-time.Minute)
-	_, err := f.p.Exec(context.Background(), `UPDATE users SET subscription_managed=true,subscription_expires_at=$2,next_reset_at=$2,reset_anchor_at=$2::timestamptz-interval '1 month',reset_index=1,quota_bytes=1234567,speed_bps=123000,traffic_base_bytes=123 WHERE id=$1`, f.user, expiry)
+	_, err := f.p.Exec(context.Background(), `UPDATE users SET subscription_managed=true,subscription_expires_at=$2,next_reset_at=$2,billing_anchor_at=$2::timestamptz-interval '1 month',reset_index=1,quota_bytes=1234567,speed_bps=123000,traffic_base_bytes=123 WHERE id=$1`, f.user, expiry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +236,7 @@ func TestAutoRenewPurchaseFailureRollsBackWalletAndOrder(t *testing.T) {
 	if _, err := f.p.Exec(ctx, "UPDATE users SET plan_id=$2 WHERE id=$1", f.other, f.plan); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.p.Exec(ctx, `UPDATE users other SET subscription_managed=true,subscription_expires_at=source.subscription_expires_at,next_reset_at=source.next_reset_at,reset_anchor_at=source.reset_anchor_at,reset_index=1,auto_renew_enabled=true,auto_renew_cycle='monthly',auto_renew_price_cents=1000 FROM users source WHERE other.id=$1 AND source.id=$2`, f.other, f.user); err != nil {
+	if _, err := f.p.Exec(ctx, `UPDATE users other SET subscription_managed=true,subscription_expires_at=source.subscription_expires_at,next_reset_at=source.next_reset_at,billing_anchor_at=source.billing_anchor_at,reset_index=1,auto_renew_enabled=true,auto_renew_cycle='monthly',auto_renew_price_cents=1000 FROM users source WHERE other.id=$1 AND source.id=$2`, f.other, f.user); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.p.Exec(ctx, "INSERT INTO wallet_accounts(user_id,balance_cents) VALUES($1,5000)", f.other); err != nil {

@@ -122,7 +122,7 @@ func (e *Engine) startNativeUDP(node *pb.NodeConfig) error {
 	l := &nativeUDPListener{conn: conn, ctx: ctx, cancel: cancel, node: proto.Clone(node).(*pb.NodeConfig), peers: map[[16]byte]*nativePeer{}, handshakes: make(chan struct{}, 32), muxDials: make(chan struct{}, 32)}
 	l.envelope = envelope
 	if envelope != nil {
-		l.gate = handshakereplay.NewGate(e.state)
+		l.gate = handshakereplay.NewGate(e.replay)
 	}
 	if _, err = rand.Read(l.secret[:]); err != nil {
 		conn.Close()

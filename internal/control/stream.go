@@ -27,54 +27,72 @@ type StreamServer struct {
 	Server *Server
 }
 
-func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
-	ctx := stream.Context()
+func agentToken(ctx context.Context) (string, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	tokens := md.Get("authorization")
 	if len(tokens) != 1 || !strings.HasPrefix(tokens[0], "Bearer ") {
-		return status.Error(codes.Unauthenticated, "node token required")
+		return "", status.Error(codes.Unauthenticated, "node token required")
 	}
-	presentedToken := strings.TrimPrefix(tokens[0], "Bearer ")
-	node, e := s.Server.nodeForToken(ctx, presentedToken)
+	return strings.TrimPrefix(tokens[0], "Bearer "), nil
+}
+
+type reportDB interface {
+	Begin(context.Context) (pgx.Tx, error)
+}
+
+func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
+	ctx := stream.Context()
+	presentedToken, e := agentToken(ctx)
 	if e != nil {
+		return e
+	}
+	node, e := s.Server.nodeForToken(ctx, presentedToken)
+	if errors.Is(e, pgx.ErrNoRows) {
 		return status.Error(codes.Unauthenticated, "invalid node token")
 	}
-	// A node holds its advisory lock on a dedicated session, not an API pool slot.
-	// Long-lived streams must never exhaust the query pool and block login/config updates.
-	conn, e := pgx.ConnectConfig(ctx, s.Server.Pool.Config().ConnConfig.Copy())
 	if e != nil {
 		return e
 	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = conn.Close(closeCtx)
-	}()
-	var locked bool
-	e = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", -node.ID).Scan(&locked)
+	report, e := stream.Recv()
 	if e != nil {
 		return e
 	}
-	if !locked {
-		return status.Error(codes.AlreadyExists, "node already connected")
+	version := report.ProtocolVersion
+	incremental := version >= pb.IncrementalUsageVersion
+	var conn reportDB = s.Server.Pool
+	if !incremental {
+		// Old agents still share cumulative counters and require exclusivity.
+		legacy, err := pgx.ConnectConfig(ctx, s.Server.Pool.Config().ConnConfig.Copy())
+		if err != nil {
+			return err
+		}
+		defer func() {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = legacy.Close(closeCtx)
+		}()
+		var locked bool
+		if err = legacy.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", -node.ID).Scan(&locked); err != nil {
+			return err
+		}
+		if !locked {
+			return status.Error(codes.AlreadyExists, "legacy node already connected")
+		}
+		conn = legacy
 	}
 	for {
-		report, e := stream.Recv()
-		if e != nil {
-			return e
-		}
-		if report.ProtocolVersion < 5 {
+		if version < 5 {
 			return status.Error(codes.FailedPrecondition, "upgrade Agent to protocol v5 or newer")
 		}
-		if len(report.InstanceId) < 16 || len(report.InstanceId) > 128 || len(report.Usage) > 10000 || len(report.RuleUsage) > 100000 || len(report.RequestUsers) > 10000 {
+		if report.ProtocolVersion != version || !incremental && (len(report.InstanceId) < 16 || len(report.InstanceId) > 128 || len(report.Usage) > 10000 || len(report.RuleUsage) > 100000 || len(report.RequestUsers) > 10000) {
 			return status.Error(codes.InvalidArgument, "invalid report")
 		}
 		result, e := s.exchangeWithCredential(ctx, conn, node.ID, report, Hash(presentedToken))
 		if e != nil {
+			if _, ok := status.FromError(e); ok {
+				return e
+			}
 			return status.Error(codes.FailedPrecondition, publicOperationError(e))
-		}
-		if report.ProtocolVersion >= 12 {
-			result.ControlEndpoint = s.Server.controlEndpoint()
 		}
 		if report.ProtocolVersion >= pb.RuleDiagnosticVersion {
 			result.RuleDiagnostic = s.Server.diagnostics.exchange(node.ID, result.Revision, report.RuleDiagnostic)
@@ -88,79 +106,100 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 		if e = stream.Send(result); e != nil {
 			return e
 		}
+		if report, e = stream.Recv(); e != nil {
+			return e
+		}
 	}
 }
 
-func (s *StreamServer) exchange(ctx context.Context, conn interface {
-	Begin(context.Context) (pgx.Tx, error)
-}, nodeID int64, r *pb.AgentMessage) (*pb.ControlMessage, error) {
+func (s *StreamServer) exchange(ctx context.Context, conn reportDB, nodeID int64, r *pb.AgentMessage) (*pb.ControlMessage, error) {
 	return s.exchangeWithCredential(ctx, conn, nodeID, r, "")
 }
-func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interface {
-	Begin(context.Context) (pgx.Tx, error)
-}, nodeID int64, r *pb.AgentMessage, expectedHash string) (*pb.ControlMessage, error) {
+func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn reportDB, nodeID int64, r *pb.AgentMessage, expectedHash string) (*pb.ControlMessage, error) {
+	incremental := r.ProtocolVersion >= pb.IncrementalUsageVersion
+	if incremental {
+		if e := recordAgentHeartbeat(ctx, conn, nodeID, r, expectedHash); e != nil {
+			return nil, e
+		}
+	}
 	tx, e := conn.Begin(ctx)
 	if e != nil {
 		return nil, e
 	}
 	defer tx.Rollback(ctx)
+	if !incremental {
+		if e = acceptLegacyReport(ctx, tx, nodeID, r, expectedHash); e != nil {
+			return nil, e
+		}
+	}
+	return s.buildControlSnapshot(ctx, tx, nodeID, r, incremental)
+}
+
+func acceptLegacyReport(ctx context.Context, tx pgx.Tx, nodeID int64, r *pb.AgentMessage, expectedHash string) error {
 	var instance, currentHash string
 	var previousProtocolVersion int32
-	e = tx.QueryRow(ctx, "SELECT instance_id,token_hash,protocol_version FROM nodes WHERE id=$1 FOR UPDATE", nodeID).Scan(&instance, &currentHash, &previousProtocolVersion)
+	var incremental bool
+	e := tx.QueryRow(ctx, "SELECT instance_id,token_hash,protocol_version,EXISTS(SELECT 1 FROM incremental_nodes WHERE node_id=$1) FROM nodes WHERE id=$1 FOR UPDATE", nodeID).Scan(&instance, &currentHash, &previousProtocolVersion, &incremental)
+	if errors.Is(e, pgx.ErrNoRows) && expectedHash != "" {
+		return status.Error(codes.Unauthenticated, "invalid node token")
+	}
 	if e != nil {
-		return nil, e
+		return e
+	}
+	if incremental || previousProtocolVersion >= pb.IncrementalUsageVersion && expectedHash != "" {
+		return status.Error(codes.Unauthenticated, "node switched to incremental reporting; upgrade Agent")
 	}
 	if expectedHash != "" && expectedHash != currentHash {
-		return nil, errors.New("node token changed; update Agent configuration before reconnecting")
+		return status.Error(codes.Unauthenticated, "invalid node token")
 	}
 	if r.ProtocolVersion > 0 && r.ProtocolVersion < 6 {
 		var requiresTunnel bool
 		e = tx.QueryRow(ctx, `SELECT n.tunnel_exit_enabled OR EXISTS(SELECT 1 FROM rules WHERE node_id=$1 AND egress_node_id IS NOT NULL) FROM nodes n WHERE n.id=$1`, nodeID).Scan(&requiresTunnel)
 		if e != nil {
-			return nil, e
+			return e
 		}
 		if requiresTunnel {
-			return nil, errors.New("upgrade this Agent to protocol v6 before using node-to-node tunnels")
+			return errors.New("upgrade this Agent to protocol v6 before using node-to-node tunnels")
 		}
 	}
 	if r.ProtocolVersion > 0 && r.ProtocolVersion < 7 {
 		var requiresTLS bool
 		e = tx.QueryRow(ctx, `SELECT (n.tunnel_exit_enabled AND n.tunnel_protocol='tls_h2') OR EXISTS(SELECT 1 FROM rules r JOIN nodes exit ON exit.id=r.egress_node_id WHERE r.node_id=$1 AND exit.tunnel_protocol='tls_h2') FROM nodes n WHERE n.id=$1`, nodeID).Scan(&requiresTLS)
 		if e != nil {
-			return nil, e
+			return e
 		}
 		if requiresTLS {
-			return nil, errors.New("upgrade this Agent to protocol v7 before using TLS HTTP/2 tunnels")
+			return errors.New("upgrade this Agent to protocol v7 before using TLS HTTP/2 tunnels")
 		}
 	}
 	if e = validateStateRestore(r, expectedHash); e != nil {
-		return nil, e
+		return e
 	}
 	if instance != "" && instance != r.InstanceId {
 		if !r.RestoreState {
-			return nil, errors.New("node state identity changed; create a new node instead of deleting or cloning agent state")
+			return errors.New("node state identity changed; create a new node instead of deleting or cloning agent state")
 		}
 	}
 	if r.RestoreState {
 		if e = settleLostNodeState(ctx, tx, nodeID); e != nil {
-			return nil, e
+			return e
 		}
 	}
 	_, e = tx.Exec(ctx, "UPDATE nodes SET instance_id=$2,last_seen=now(),first_connected_at=COALESCE(first_connected_at,now()),applied_revision=$3,sync_error=$4,active_connections=$5,protocol_version=$6,acme_ack=$7 WHERE id=$1", nodeID, r.InstanceId, r.AppliedRevision, truncate(r.Error, 4000), r.ActiveConnections, r.ProtocolVersion, r.AcmeAck)
 	if e != nil {
-		return nil, e
+		return e
 	}
 	sort.Slice(r.Usage, func(i, j int) bool { return r.Usage[i].UserId < r.Usage[j].UserId })
 	if r.ProtocolVersion < 25 {
 		var incompatible bool
 		if e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM grants WHERE node_id=$1 AND charged_bytes<>traffic)", nodeID).Scan(&incompatible); e != nil {
-			return nil, e
+			return e
 		}
 		if incompatible && previousProtocolVersion >= 25 {
-			return nil, errors.New("upgrade Agent to preserve metered accounting")
+			return errors.New("upgrade Agent to preserve metered accounting")
 		}
 		if _, e = tx.Exec(ctx, "UPDATE grants SET charged_bytes=traffic WHERE node_id=$1 AND charged_bytes<>traffic", nodeID); e != nil {
-			return nil, e
+			return e
 		}
 	}
 	for _, u := range r.Usage {
@@ -169,7 +208,7 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			charged = u.ChargedBytes
 		}
 		if u.QuotaEpoch < 0 || u.Spent < 0 || u.Released < 0 || u.Traffic < 0 || u.UnlimitedSpent < 0 || u.Spent > math.MaxInt64-u.UnlimitedSpent || charged < 0 || charged > u.Spent+u.UnlimitedSpent {
-			return nil, errors.New("invalid usage counters")
+			return errors.New("invalid usage counters")
 		}
 		var issued, spent, released, traffic, unlimitedSpent, previousCharged int64
 		var unlimitedOpen bool
@@ -178,20 +217,20 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			continue
 		}
 		if e != nil {
-			return nil, e
+			return e
 		}
 		if u.UnlimitedSpent < unlimitedSpent || (u.UnlimitedSpent > unlimitedSpent && !unlimitedOpen) || u.Spent < spent || u.Released < released || u.Traffic < traffic || charged < previousCharged || u.Spent > issued || u.Released > issued-u.Spent {
-			return nil, errors.New("usage counters regressed or exceeded grant; retain the original agent state")
+			return errors.New("usage counters regressed or exceeded grant; retain the original agent state")
 		}
 		_, e = tx.Exec(ctx, "UPDATE grants SET spent=$3,released=$4,traffic=$5,unlimited_spent=$6,unlimited_open=unlimited_open AND $7,charged_bytes=$9 WHERE node_id=$1 AND user_id=$2 AND quota_epoch=$8", nodeID, u.UserId, u.Spent, u.Released, u.Traffic, u.UnlimitedSpent, u.QuotaUnlimited, u.QuotaEpoch, charged)
 		if e != nil {
-			return nil, e
+			return e
 		}
 	}
 	var ruleIDs, owners, deltas []int64
 	for _, u := range r.RuleUsage {
 		if u.Traffic < 0 {
-			return nil, errors.New("negative rule usage")
+			return errors.New("negative rule usage")
 		}
 		var before, owner int64
 		e = tx.QueryRow(ctx, "SELECT traffic,user_id FROM rule_usage WHERE node_id=$1 AND rule_id=$2 FOR UPDATE", nodeID, u.RuleId).Scan(&before, &owner)
@@ -199,11 +238,11 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			continue
 		}
 		if e != nil {
-			return nil, e
+			return e
 		}
 		if u.Traffic > before {
 			if _, e = tx.Exec(ctx, "UPDATE rule_usage SET traffic=$3 WHERE node_id=$1 AND rule_id=$2", nodeID, u.RuleId, u.Traffic); e != nil {
-				return nil, e
+				return e
 			}
 			ruleIDs = append(ruleIDs, u.RuleId)
 			owners = append(owners, owner)
@@ -216,7 +255,7 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
  FROM unnest($2::bigint[],$3::bigint[],$4::bigint[]) AS delta(rule_id,user_id,traffic_bytes)
  GROUP BY rule_id,user_id
  ON CONFLICT(bucket_at,node_id,rule_id) DO UPDATE SET traffic_bytes=rule_traffic_minute.traffic_bytes+excluded.traffic_bytes`, nodeID, ruleIDs, owners, deltas); e != nil {
-			return nil, e
+			return e
 		}
 	}
 	// Every allocator locks the user row first. Concurrent nodes cannot over-allocate its quota.
@@ -229,7 +268,7 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		seen[id] = true
 		var quota, speed, epoch, baseline int64
 		if _, e = tx.Exec(ctx, "SELECT id FROM users WHERE id=$1 FOR UPDATE", id); e != nil {
-			return nil, e
+			return e
 		}
 		e = tx.QueryRow(ctx, `SELECT quota_bytes,speed_bps,quota_epoch,traffic_base_bytes FROM user_entitlements WHERE id=$1 AND enabled AND (expires_at IS NULL OR expires_at>now())
    AND EXISTS(SELECT 1 FROM user_nodes WHERE user_id=$1 AND node_id=$2)`, id, nodeID).Scan(&quota, &speed, &epoch, &baseline)
@@ -237,7 +276,7 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			continue
 		}
 		if e != nil {
-			return nil, e
+			return e
 		}
 		if quota < 0 {
 			continue
@@ -245,16 +284,16 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		var allocated int64
 		e = tx.QueryRow(ctx, "SELECT COALESCE(sum(issued-released+unlimited_spent),0)::bigint FROM current_grants WHERE user_id=$1", id).Scan(&allocated)
 		if e != nil {
-			return nil, e
+			return e
 		}
 		_, e = tx.Exec(ctx, "INSERT INTO grants(node_id,user_id,quota_epoch) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", nodeID, id, epoch)
 		if e != nil {
-			return nil, e
+			return e
 		}
 		var available int64
 		e = tx.QueryRow(ctx, "SELECT issued-spent-released FROM grants WHERE node_id=$1 AND user_id=$2 AND quota_epoch=$3", nodeID, id, epoch).Scan(&available)
 		if e != nil {
-			return nil, e
+			return e
 		}
 		window := max(GrantWindow, min(speed*10, 16<<30))
 		if speed == 0 {
@@ -264,7 +303,7 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		if more > 0 {
 			_, e = tx.Exec(ctx, "UPDATE grants SET issued=issued+$3 WHERE node_id=$1 AND user_id=$2 AND quota_epoch=$4", nodeID, id, more, epoch)
 			if e != nil {
-				return nil, e
+				return e
 			}
 		}
 	}
@@ -273,14 +312,21 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	if _, e = tx.Exec(ctx, `INSERT INTO grants(node_id,user_id,unlimited_open,quota_epoch)
  SELECT $1,u.id,true,u.quota_epoch FROM user_entitlements u JOIN user_nodes n ON n.user_id=u.id AND n.node_id=$1 WHERE u.quota_bytes=-1
  ON CONFLICT(node_id,user_id,quota_epoch) DO UPDATE SET unlimited_open=true WHERE NOT grants.unlimited_open`, nodeID); e != nil {
-		return nil, e
+		return e
 	}
 	if r.ProtocolVersion >= 25 {
 		if _, e = tx.Exec(ctx, `INSERT INTO grants(node_id,user_id,quota_epoch) SELECT $1,u.id,u.quota_epoch FROM user_entitlements u JOIN user_nodes n ON n.user_id=u.id AND n.node_id=$1 ON CONFLICT DO NOTHING`, nodeID); e != nil {
-			return nil, e
+			return e
 		}
 	}
-	out := &pb.ControlMessage{Node: &pb.NodeConfig{}, AcknowledgedUsage: r.Usage}
+	return nil
+}
+
+func (s *StreamServer) buildControlSnapshot(ctx context.Context, tx pgx.Tx, nodeID int64, r *pb.AgentMessage, incremental bool) (*pb.ControlMessage, error) {
+	out := &pb.ControlMessage{Node: &pb.NodeConfig{}}
+	if !incremental {
+		out.AcknowledgedUsage = r.Usage
+	}
 	settings, e := readSystemSettings(ctx, tx)
 	if e != nil {
 		return nil, e
@@ -311,8 +357,12 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	if e != nil {
 		return nil, e
 	}
-	rows, e := tx.Query(ctx, `SELECT u.id,(u.enabled AND (u.quota_bytes<0 OR (u.traffic_base_bytes<u.quota_bytes AND u.traffic_base_bytes+COALESCE((SELECT sum(issued-released+unlimited_spent) FROM current_grants WHERE user_id=u.id),0)<=u.quota_bytes))),COALESCE(extract(epoch FROM LEAST(u.expires_at,u.next_reset_at))::bigint,0),u.speed_bps,COALESCE(g.issued,0),u.max_connections,u.ip_limit,(u.quota_bytes=-1),u.quota_epoch
-  FROM user_entitlements u JOIN user_nodes n ON n.user_id=u.id LEFT JOIN current_grants g ON g.user_id=u.id AND g.node_id=n.node_id WHERE n.node_id=$1 ORDER BY u.id`, nodeID)
+	rows, e := tx.Query(ctx, `SELECT u.id,(u.enabled AND ($2 OR u.quota_bytes<0 OR (u.traffic_base_bytes<u.quota_bytes AND u.traffic_base_bytes+COALESCE((SELECT sum(issued-released+unlimited_spent) FROM current_grants WHERE user_id=u.id),0)<=u.quota_bytes))),
+ COALESCE(extract(epoch FROM CASE WHEN $2 THEN u.expires_at ELSE LEAST(u.expires_at,u.next_reset_at) END)::bigint,0),
+ u.speed_bps,CASE WHEN $2 THEN 0 ELSE COALESCE(g.issued,0) END,u.max_connections,u.ip_limit,(u.quota_bytes=-1),u.quota_epoch
+ FROM user_entitlements u
+ JOIN user_nodes n ON n.user_id=u.id LEFT JOIN grants g ON g.user_id=u.id AND g.node_id=n.node_id AND g.quota_epoch=u.quota_epoch
+ WHERE n.node_id=$1 ORDER BY u.id`, nodeID, incremental)
 	if e != nil {
 		return nil, e
 	}
@@ -371,6 +421,9 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			v.Enabled = false
 		}
 		v.IngressNodeId = nodeID
+		if incremental {
+			v.QuotaEpoch = 0
+		}
 		// Older Agents cannot detect both PROXY header versions. Keep other rules
 		// and the update channel usable, but never downgrade an enabled receiver.
 		if v.ProxyAccept == "auto" && r.ProtocolVersion < 10 {
@@ -407,7 +460,14 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		if e != nil {
 			return nil, e
 		}
-		rows, e = tx.Query(ctx, `SELECT r.id,r.node_id,r.targets,r.user_id,u.quota_epoch,COALESCE(extract(epoch FROM LEAST(u.expires_at,u.next_reset_at))::bigint,0),r.protocol FROM rules r JOIN user_entitlements u ON u.id=r.user_id JOIN user_nodes ingress ON ingress.user_id=r.user_id AND ingress.node_id=r.node_id JOIN rule_outbound_routes outbound ON outbound.rule_id=r.id WHERE outbound.egress_node_id=$1 AND EXISTS(SELECT 1 FROM nodes source WHERE source.id=r.node_id AND source.ingress_enabled) AND r.enabled AND u.enabled AND (u.expires_at IS NULL OR u.expires_at>now()) ORDER BY r.id`, nodeID)
+		rows, e = tx.Query(ctx, `SELECT r.id,r.node_id,r.targets,r.user_id,
+ CASE WHEN agent.node_id IS NOT NULL THEN 0 ELSE u.quota_epoch END,
+ COALESCE(extract(epoch FROM CASE WHEN agent.node_id IS NOT NULL THEN u.expires_at ELSE LEAST(u.expires_at,u.next_reset_at) END)::bigint,0),r.protocol
+ FROM rules r JOIN user_entitlements u ON u.id=r.user_id
+ JOIN user_nodes ingress ON ingress.user_id=r.user_id AND ingress.node_id=r.node_id
+ JOIN rule_outbound_routes outbound ON outbound.rule_id=r.id LEFT JOIN incremental_nodes agent ON agent.node_id=r.node_id
+ WHERE outbound.egress_node_id=$1 AND EXISTS(SELECT 1 FROM nodes source WHERE source.id=r.node_id AND source.ingress_enabled)
+ AND r.enabled AND u.enabled AND (u.expires_at IS NULL OR u.expires_at>now()) ORDER BY r.id`, nodeID)
 		if e != nil {
 			return nil, e
 		}
@@ -533,17 +593,40 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	if e = appendMeteringControl(ctx, tx, nodeID, r.ProtocolVersion, out); e != nil {
 		return nil, e
 	}
-	if e = appendIPRecoveryControl(ctx, tx, nodeID, out); e != nil {
-		return nil, e
+	if incremental {
+		if e = appendBillingRoutes(ctx, tx, nodeID, out.Rules); e != nil {
+			return nil, e
+		}
 	}
-	if e = acceptIPRecoveryReport(ctx, tx, nodeID, r.IpRecoveryStatus); e != nil {
+	if e = appendIPRecoveryControl(ctx, tx, nodeID, out); e != nil {
 		return nil, e
 	}
 	if e = appendDDNSControl(ctx, tx, nodeID, out); e != nil {
 		return nil, e
 	}
-	if e = acceptDDNSReport(ctx, tx, nodeID, r.DdnsStatus); e != nil {
-		return nil, e
+	if incremental {
+		if config := out.Node.IpRecovery; config != nil {
+			out.Node.IpRecovery = &pb.IPRecoveryConfig{Enabled: config.Enabled, Generation: config.Generation, TargetIp: config.TargetIp}
+		}
+		if e = acceptRecoveryObservation(ctx, tx, nodeID, r.IpRecoveryStatus); e != nil {
+			return nil, e
+		}
+		if e = acceptDDNSObservation(ctx, tx, nodeID, r.DdnsStatus); e != nil {
+			return nil, e
+		}
+		if out.Node.IpRecovery.GetEnabled() {
+			if e = tx.QueryRow(ctx, `SELECT COALESCE((durable->>'last_changed_unix')::bigint,0)
+ FROM node_ip_recovery WHERE node_id=$1`, nodeID).Scan(&out.Node.RefreshAddressesUnix); e != nil {
+				return nil, e
+			}
+		}
+	} else {
+		if e = acceptIPRecoveryReport(ctx, tx, nodeID, r.IpRecoveryStatus); e != nil {
+			return nil, e
+		}
+		if e = acceptDDNSReport(ctx, tx, nodeID, r.DdnsStatus); e != nil {
+			return nil, e
+		}
 	}
 	if e = acceptPublicIPReport(ctx, tx, nodeID, r.PublicIp, settings); e != nil {
 		return nil, e
@@ -551,8 +634,10 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	if e = updateControl(ctx, tx, nodeID, r, out); e != nil {
 		return nil, e
 	}
-	if e = appendStateRestore(ctx, tx, nodeID, r, out); e != nil {
-		return nil, e
+	if !incremental {
+		if e = appendStateRestore(ctx, tx, nodeID, r, out); e != nil {
+			return nil, e
+		}
 	}
 	if e = tx.Commit(ctx); e != nil {
 		return nil, e

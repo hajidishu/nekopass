@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,23 +20,15 @@ func plainPermissionFixture(t *testing.T, target string) (*Engine, *pb.ControlMe
 	}
 	port := reservation.Addr().(*net.TCPAddr).Port
 	reservation.Close()
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := NewEngine(state, 100)
-	if err != nil {
-		state.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { engine.Close(); state.Close() })
+	engine := NewEngine(100)
+	t.Cleanup(engine.Close)
 	key := strings.Repeat("a", 64)
 	cfg := &pb.ControlMessage{Revision: 1,
 		Node:        &pb.NodeConfig{NodeId: 3, Enabled: true, TunnelExitEnabled: true, TunnelProtocol: "plain_tcp", TunnelListenHost: "127.0.0.1", TunnelListenPort: int32(port), MaxConnections: 100},
 		TunnelLinks: []*pb.TunnelLink{{IngressNodeId: 2, Token: key}},
 		EgressRules: []*pb.EgressRule{{RuleId: 11, IngressNodeId: 2, UserId: 5, QuotaEpoch: 3, ExpiresUnix: time.Now().Add(time.Hour).Unix(), Targets: []string{target}}},
 	}
-	if err = engine.Apply(cfg); err != nil {
+	if err := engine.Apply(cfg); err != nil {
 		t.Fatal(err)
 	}
 	rule := &pb.Rule{Id: 11, UserId: 5, IngressNodeId: 2, TunnelHost: "127.0.0.1", TunnelPort: int32(port), TunnelToken: key, TunnelProtocol: "plain_tcp"}
@@ -52,7 +43,7 @@ func TestPlainTunnelRejectsExpiredRuleBeforeTargetDial(t *testing.T) {
 	defer target.Close()
 	engine, cfg, rule := plainPermissionFixture(t, target.Addr().String())
 	cfg.EgressRules[0].ExpiresUnix = time.Now().Add(-time.Second).Unix()
-	if err = engine.Apply(cfg); err != nil {
+	if err := engine.Apply(cfg); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -86,7 +77,7 @@ func TestPlainTunnelRevokesExistingConnections(t *testing.T) {
 			engine, cfg, rule := plainPermissionFixture(t, target.Addr().String())
 			if mode == "offline_expiry" {
 				cfg.EgressRules[0].ExpiresUnix = time.Now().Add(2 * time.Second).Unix()
-				if err = engine.Apply(cfg); err != nil {
+				if err := engine.Apply(cfg); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -113,7 +104,7 @@ func TestPlainTunnelRevokesExistingConnections(t *testing.T) {
 			}
 			// An unrelated revision must keep an otherwise authorized stream alive.
 			cfg.Revision++
-			if err = engine.Apply(cfg); err != nil {
+			if err := engine.Apply(cfg); err != nil {
 				t.Fatal(err)
 			}
 			switch mode {
@@ -137,7 +128,7 @@ func TestPlainTunnelRevokesExistingConnections(t *testing.T) {
 				cfg.Node.TunnelExitEnabled = false
 			}
 			if mode != "offline_expiry" {
-				if err = engine.Apply(cfg); err != nil {
+				if err := engine.Apply(cfg); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -181,7 +172,7 @@ func TestPlainTunnelKeepsValidStreamOnRefreshAndExpiryExtension(t *testing.T) {
 	defer c.Close()
 	cfg.Revision++
 	cfg.EgressRules[0].ExpiresUnix = time.Now().Add(2 * time.Hour).Unix()
-	if err = engine.Apply(cfg); err != nil {
+	if err := engine.Apply(cfg); err != nil {
 		t.Fatal(err)
 	}
 	// Cross a watchdog check with a changed revision and expiry, but unchanged identity.

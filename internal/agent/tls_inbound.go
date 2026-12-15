@@ -16,7 +16,6 @@ import (
 type inboundRoute struct {
 	l       *listener
 	account *Account
-	count   *atomic.Int64
 }
 type inboundSnapshot struct {
 	config  *pb.SharedTLSInbound
@@ -130,12 +129,7 @@ func (e *Engine) configureTLSInbounds(c *pb.ControlMessage, restart bool) []stri
 				runtime.egress = e.egress
 				runtime.h2 = e.h2
 				runtime.dialTarget = e.dialTarget
-				count := e.counters[rule.Id]
-				if count == nil {
-					count = &atomic.Int64{}
-					e.counters[rule.Id] = count
-				}
-				route = &inboundRoute{l: &listener{rule: rule, runtime: runtime, ctx: ctx, cancel: cancel}, account: e.users[rule.UserId], count: count}
+				route = &inboundRoute{l: &listener{rule: rule, runtime: runtime, ctx: ctx, cancel: cancel}, account: e.users[rule.UserId]}
 			}
 			route.l.runtime.group.Store(rule)
 			snapshot.routes[rule.Id] = route
@@ -257,5 +251,5 @@ func (e *Engine) serveTLSInbound(l *tlsInboundListener, raw net.Conn, peer strin
 		return
 	}
 	replay := &bufferedConn{Conn: client, prefix: prefix}
-	e.forwardPrepared(selected.l, replay, addresses, selected.account, selected.count)
+	e.forwardPrepared(selected.l, replay, addresses, selected.account)
 }

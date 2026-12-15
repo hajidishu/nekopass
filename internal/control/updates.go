@@ -113,7 +113,7 @@ func updateControl(ctx context.Context, tx pgx.Tx, node int64, report *pb.AgentM
 	if len(report.AgentVersion) > 64 || (report.AgentVersion != "" && report.AgentVersion != "dev" && !release.ValidVersion(report.AgentVersion)) {
 		return errors.New("invalid Agent version")
 	}
-	if _, err := tx.Exec(ctx, "UPDATE nodes SET agent_version=$2,update_supported=$3 WHERE id=$1", node, report.AgentVersion, report.ProtocolVersion >= 9 && report.UpdateSupported); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE nodes SET agent_version=$2,update_supported=$3 WHERE id=$1 AND (agent_version,update_supported) IS DISTINCT FROM ($2,$3)", node, report.AgentVersion, report.ProtocolVersion >= 9 && report.UpdateSupported); err != nil {
 		return err
 	}
 	if r := report.UpdateStatus; r != nil {

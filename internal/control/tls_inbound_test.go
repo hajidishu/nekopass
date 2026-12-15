@@ -6,6 +6,7 @@ import (
 	"fmt"
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"github.com/nekopass/nekopass/internal/tlsinbound"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -139,9 +140,33 @@ func TestTLSInboundManagementPermissionsClaimsAndCompatibility(t *testing.T) {
 			t.Fatal("shared configuration not delivered")
 		}
 	}
-	securityStatus(t, f.request(f.admin, fmt.Sprintf("admin/nodes/%d/tls-policy", node), "PUT", map[string]bool{"tls_only": true}), 200)
+	nodePath := fmt.Sprintf("admin/nodes/%d", node)
+	nodeConfig, _, err := loadNodeInput(ctx, f.p, node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsOnly := true
+	nodeConfig.TLSInboundOnly = &tlsOnly
+	securityStatus(t, f.request(f.user, nodePath, "PUT", nodeConfig), 403)
+	securityStatus(t, f.request(f.admin, nodePath, "PUT", nodeConfig), 200)
+	nodeConfig.TLSInboundOnly = nil
+	securityStatus(t, f.request(f.admin, nodePath, "PUT", nodeConfig), 200)
+	listed := f.request(f.admin, "admin/nodes", "GET", nil)
+	securityStatus(t, listed, 200)
+	type nodePolicy struct {
+		ID             int64 `json:"id"`
+		TLSInboundOnly bool  `json:"tls_inbound_only"`
+	}
+	var nodes []nodePolicy
+	if err = json.Unmarshal(listed.Body.Bytes(), &nodes); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(nodes, nodePolicy{ID: node, TLSInboundOnly: true}) {
+		t.Fatal("TLS-only policy was not returned or preserved when omitted")
+	}
 	plain.ListenPort = 24444
 	securityStatus(t, f.request(f.user, "rules", "POST", plain), 400)
+	securityStatus(t, f.request(f.admin, nodePath+"/tls-policy", "PUT", map[string]bool{"tls_only": false}), 200)
 	// Existing node deletion protection still applies while rules use the node.
 	if _, err = f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node); err == nil {
 		t.Fatal("node with active rules was deleted")

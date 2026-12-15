@@ -102,9 +102,17 @@ func TestRuleTrafficUpgradeAndDiskReclamation(t *testing.T) {
 	}
 	// Restore the schema-41 tables in this isolated schema and seed both histories.
 	exec(`DROP VIEW rule_traffic_chart;
+ CREATE OR REPLACE VIEW current_grants AS
+ SELECT g.* FROM grants g JOIN users u ON u.id=g.user_id AND u.quota_epoch=g.quota_epoch
+ UNION ALL SELECT g.* FROM deleted_node_grants g JOIN users u ON u.id=g.user_id AND u.quota_epoch=g.quota_epoch;
+ DROP TRIGGER record_usage_period ON users;
+ DROP FUNCTION record_usage_period();
+ ALTER TABLE users RENAME COLUMN billing_anchor_at TO reset_anchor_at;
+ DROP TABLE incremental_nodes,traffic_reports,billing_routes,usage_periods,incremental_usage,tunnel_handshake_claims,node_ddns_observations;
+ ALTER TABLE node_ip_recovery DROP COLUMN observation, DROP COLUMN durable;
  DROP TABLE rule_traffic_retirement,rule_traffic_minute;
  ALTER TABLE rule_events_legacy RENAME TO rule_events;
- DELETE FROM schema_version WHERE version=42;
+ DELETE FROM schema_version WHERE version>=42;
  CREATE TABLE usage_events(id bigserial PRIMARY KEY,node_id bigint NOT NULL,user_id bigint NOT NULL,traffic_bytes bigint NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
  INSERT INTO usage_events(node_id,user_id,traffic_bytes) VALUES(1,1,50);
  INSERT INTO rule_events(node_id,rule_id,user_id,traffic_bytes,created_at) VALUES(1,1,1,40,now()-interval '1 hour');

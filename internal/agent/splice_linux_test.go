@@ -116,12 +116,12 @@ func TestSpliceSettlesPartialWriteAndDiscardsPipe(t *testing.T) {
 	}
 }
 
-func TestSpliceFiniteQuotaInBothDirections(t *testing.T) {
-	_, account := testAccount(t, 8193, 0)
+func TestSpliceReportsPayloadInBothDirections(t *testing.T) {
+	account := testAccount(0)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	ctx = context.WithValue(ctx, activityKey{}, &atomic.Int64{})
-	var count atomic.Int64
+	var usage usageQueue
 	type direction struct {
 		input, output *net.TCPConn
 		reader        *net.TCPConn
@@ -139,7 +139,7 @@ func TestSpliceFiniteQuotaInBothDirections(t *testing.T) {
 	errs := make(chan error, len(directions))
 	for _, d := range directions {
 		go func() {
-			err := copyData(ctx, d.output, d.input, account, &count)
+			err := copyData(ctx, d.output, d.input, account, trafficSink{queue: &usage, route: 1, rate: 10000})
 			d.output.Close()
 			errs <- err
 		}()
@@ -152,11 +152,11 @@ func TestSpliceFiniteQuotaInBothDirections(t *testing.T) {
 			t.Fatal(err)
 		}
 		total += int(n)
-		if err = <-errs; !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("expected exhausted allowance to stall until cancellation, got %v", err)
+		if err = <-errs; err != nil {
+			t.Fatal(err)
 		}
 	}
-	if total != 8193 || count.Load() != 8193 || account.disk.Charged != 8193 {
-		t.Fatalf("quota accounting: received=%d counter=%d charged=%d", total, count.Load(), account.disk.Charged)
+	if total != 2*BufferSize || fixtureRouteBytes(&usage, 1, false) != int64(total) {
+		t.Fatal("splice payload accounting", total)
 	}
 }

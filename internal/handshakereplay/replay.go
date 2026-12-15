@@ -1,5 +1,4 @@
-// Package handshakereplay bounds authenticated first-flight replays. Production
-// listeners use the agent's durable state; isolated callers can use Memory.
+// Package handshakereplay bounds authenticated first-flight replays.
 package handshakereplay
 
 import (
@@ -15,7 +14,7 @@ const FutureSeconds int64 = 30
 
 var ErrReplay = errors.New("replayed or expired handshake")
 
-// Store must atomically and durably claim a fingerprint before returning true.
+// Store must atomically claim a fingerprint before returning true.
 // Entries can be removed only after expires. Errors must fail authentication.
 type Store interface {
 	Claim(key [32]byte, expires int64) (bool, error)

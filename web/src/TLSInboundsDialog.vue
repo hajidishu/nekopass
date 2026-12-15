@@ -4,24 +4,25 @@ import {ElMessage,ElMessageBox} from 'element-plus'
 import {api,type SharedTLSConfig} from './api'
 const props=defineProps<{modelValue:boolean;nodeID:number}>()
 const emit=defineEmits<{'update:modelValue':[value:boolean];saved:[]}>()
+const tlsOnly=defineModel<boolean>('tlsOnly',{required:true})
 type Entry={id:number;config:SharedTLSConfig;rule_count:number}
-type Details={tls_only:boolean;inbounds:Entry[];default_rules:{id:number;name:string;tls_inbound_id:number}[]}
-const entries=ref<Entry[]>([]),defaults=ref<Details['default_rules']>([]),tlsOnly=ref(false),editing=ref(false),id=ref(0),busy=ref(false),loading=ref(false),error=ref(''),suffixes=ref('')
+type Details={inbounds:Entry[];default_rules:{id:number;name:string;tls_inbound_id:number}[]}
+const entries=ref<Entry[]>([]),defaults=ref<Details['default_rules']>([]),editing=ref(false),id=ref(0),busy=ref(false),loading=ref(false),error=ref(''),suffixes=ref('')
 const blank=():SharedTLSConfig=>({name:'',port:443,enabled:true,proxy_accept:'off',allowed_sni:[],reject_empty_sni:true,unknown_sni_action:'reject',default_rule_id:0,max_handshakes:128,handshake_timeout_seconds:5})
 const form=reactive(blank())
 let generation=0
-async function load(){const current=++generation;loading.value=true;error.value='';try{const data=await api<Details>(`admin/nodes/${props.nodeID}/tls-inbounds`);if(current!==generation)return;entries.value=data.inbounds||[];defaults.value=data.default_rules||[];tlsOnly.value=data.tls_only}catch(e){if(current===generation)error.value=(e as Error).message}finally{if(current===generation)loading.value=false}}
+async function load(){const current=++generation;loading.value=true;error.value='';try{const data=await api<Details>(`admin/nodes/${props.nodeID}/tls-inbounds`);if(current!==generation)return;entries.value=data.inbounds||[];defaults.value=data.default_rules||[]}catch(e){if(current===generation)error.value=(e as Error).message}finally{if(current===generation)loading.value=false}}
 watch(()=>props.modelValue,open=>{editing.value=false;if(open&&props.nodeID)void load();else generation++})
 function edit(entry?:Entry){id.value=entry?.id||0;Object.assign(form,JSON.parse(JSON.stringify(entry?.config||blank())));suffixes.value=form.allowed_sni.join('\n');editing.value=true}
 async function save(){busy.value=true;try{form.allowed_sni=suffixes.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);await api(`admin/nodes/${props.nodeID}/tls-inbounds`,'PUT',{id:id.value,config:form});editing.value=false;await load();emit('saved');ElMessage.success('TLS 入站已保存并下发')}catch(e){ElMessage.error((e as Error).message)}finally{busy.value=false}}
-async function policy(value:boolean){busy.value=true;try{await api(`admin/nodes/${props.nodeID}/tls-policy`,'PUT',{tls_only:value});tlsOnly.value=value;emit('saved')}catch(e){ElMessage.error((e as Error).message)}finally{busy.value=false}}
 async function remove(entry:Entry){try{await ElMessageBox.confirm(`删除共享入口「${entry.config.name}」？`,'删除 TLS 入站',{confirmButtonText:'删除',cancelButtonText:'取消'});busy.value=true;await api(`admin/nodes/${props.nodeID}/tls-inbounds`,'DELETE',{id:entry.id});await load();emit('saved')}catch(e){if(e instanceof Error)ElMessage.error(e.message)}finally{busy.value=false}}
 </script>
 <template>
  <el-dialog :model-value="modelValue" @update:model-value="emit('update:modelValue',$event)" title="TLS 入站" width="780px" top="4vh" append-to-body class="managed-form-dialog" :close-on-click-modal="!busy" :show-close="!busy">
   <div v-loading="loading"><el-alert v-if="error" :title="error" type="error" :closable="false" />
    <template v-else-if="!editing">
-    <div class="inbound-toolbar"><el-checkbox :model-value="tlsOnly" :disabled="busy" @update:model-value="policy(Boolean($event))">此节点的 TCP 规则仅允许 TLS 入站</el-checkbox><el-button type="primary" :disabled="busy" @click="edit()">新增共享入口</el-button><el-button :disabled="busy" @click="load">刷新</el-button></div>
+    <div class="inbound-toolbar"><el-checkbox v-model="tlsOnly" :disabled="busy||loading">此节点的 TCP 规则仅允许 TLS 入站</el-checkbox><el-button type="primary" :disabled="busy" @click="edit()">新增共享入口</el-button><el-button :disabled="busy" @click="load">刷新</el-button></div>
+    <p class="field-tip">在节点编辑窗口点击「保存并下发」应用此选项。</p>
     <el-table :data="entries" empty-text="暂无共享 TLS 入口"><el-table-column label="名称"><template #default="{row}">{{row.config.name}}</template></el-table-column><el-table-column prop="config.port" label="端口" width="80"/><el-table-column label="状态"><template #default="{row}">{{row.config.enabled?'启用':'停用'}}</template></el-table-column><el-table-column prop="rule_count" label="规则" width="65"/><el-table-column label="操作" width="190"><template #default="{row}"><el-button link :disabled="busy" @click="edit(row)">编辑</el-button><el-button link type="danger" :disabled="busy||row.rule_count>0" @click="remove(row)">删除</el-button></template></el-table-column></el-table>
    </template>
    <p class="field-tip">只读取 SNI 选择规则，完整 TLS 数据原样透传，证书由目标服务提供。</p>

@@ -39,7 +39,7 @@ func (e *Engine) startRandomUDP(node *pb.NodeConfig) error {
 	if node.Random == nil {
 		return tunnelcrypto.ErrAuthentication
 	}
-	gate, err := tunnelcrypto.NewDatagramServer(tunnelcrypto.ServerConfig{Cipher: node.Random.Cipher, Key: node.Random.Key, Transport: "raw_udp", ExitID: node.NodeId, Replay: e.state, LinkKey: func(id int64) (string, bool) {
+	gate, err := tunnelcrypto.NewDatagramServer(tunnelcrypto.ServerConfig{Cipher: node.Random.Cipher, Key: node.Random.Key, Transport: "raw_udp", ExitID: node.NodeId, Replay: e.replay, LinkKey: func(id int64) (string, bool) {
 		p := e.tunnelPolicy.Load()
 		if p == nil {
 			return "", false

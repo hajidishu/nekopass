@@ -39,10 +39,22 @@ func TestDDNSAdminScopeConfigAndReports(t *testing.T) {
 		securityStatus(t, f.request(f.user, endpoint, method, cfg), 403)
 	}
 	securityStatus(t, f.request(f.admin, path, "GET", nil), 200)
-	securityStatus(t, f.request(f.admin, path, "PUT", cfg), 200)
+	const ingressHost, egressHost = "ingress.example.test", "egress.example.test"
+	if _, err := f.p.Exec(ctx, "UPDATE nodes SET public_address=$2,tunnel_public_host=$3 WHERE id=$1", node, ingressHost, egressHost); err != nil {
+		t.Fatal(err)
+	}
+	legacy := struct {
+		ddns.Config
+		UseForIngress bool `json:"use_for_ingress"`
+		UseForEgress  bool `json:"use_for_egress"`
+	}{Config: cfg, UseForIngress: true, UseForEgress: true}
+	securityStatus(t, f.request(f.admin, path, "PUT", legacy), 200)
 	var public, exit string
-	if err := f.p.QueryRow(ctx, "SELECT public_address,tunnel_public_host FROM nodes WHERE id=$1", node).Scan(&public, &exit); err != nil || public != cfg.RecordName || exit != cfg.RecordName {
-		t.Fatal("domain binding failed")
+	if err := f.p.QueryRow(ctx, "SELECT public_address,tunnel_public_host FROM nodes WHERE id=$1", node).Scan(&public, &exit); err != nil {
+		t.Fatal(err)
+	}
+	if public != ingressHost || exit != egressHost {
+		t.Fatalf("saving DDNS changed node addresses to %q and %q", public, exit)
 	}
 	stream := &StreamServer{Server: f.s}
 	out, err := stream.exchange(ctx, f.p, node, &pb.AgentMessage{InstanceId: Secret(), ProtocolVersion: 8})
@@ -189,13 +201,13 @@ func TestDDNSInterfaceSourceDeliveryAndReports(t *testing.T) {
 	securityStatus(t, f.request(f.admin, path, "PUT", cfg), 200)
 	cfg.Enabled = true
 	securityStatus(t, f.request(f.admin, path, "PUT", cfg), 409)
-	if _, err := f.p.Exec(ctx, "UPDATE nodes SET protocol_version=$2 WHERE id=$1", node, pb.CurrentVersion); err != nil {
+	if _, err := f.p.Exec(ctx, "UPDATE nodes SET protocol_version=$2 WHERE id=$1", node, pb.DDNSInterfaceVersion); err != nil {
 		t.Fatal(err)
 	}
 	securityStatus(t, f.request(f.admin, path, "PUT", cfg), 200)
 	stream := &StreamServer{Server: f.s}
 	instance := Secret()
-	out, err := stream.exchange(ctx, f.p, node, &pb.AgentMessage{InstanceId: instance, ProtocolVersion: pb.CurrentVersion})
+	out, err := stream.exchange(ctx, f.p, node, &pb.AgentMessage{InstanceId: instance, ProtocolVersion: pb.DDNSInterfaceVersion})
 	if err != nil || out.Node.Ddns == nil || !out.Node.Ddns.Enabled || out.Node.Ddns.IpSource != ddns.IPSourceInterface || out.Node.Ddns.IgnorePrivateIps {
 		t.Fatalf("interface configuration not delivered: %v", err)
 	}

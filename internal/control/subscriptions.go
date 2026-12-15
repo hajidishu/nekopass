@@ -3,9 +3,10 @@ package control
 import (
 	"context"
 	"errors"
-	"github.com/jackc/pgx/v5"
 	"log/slog"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var billingZone = time.FixedZone("CST", 8*60*60)
@@ -20,16 +21,48 @@ func addBillingMonths(t time.Time, months int) time.Time {
 }
 
 type subscriptionState struct {
-	PlanID                     int64
-	Managed                    bool
-	Expires, NextReset, Anchor *time.Time
-	ResetIndex                 int
-	Epoch                      int64
+	PlanID                 int64
+	Managed                bool
+	Expires, BillingAnchor *time.Time
+
+	// These fields only track traffic resets and usage accounting.
+	NextReset  *time.Time
+	ResetIndex int
+	Epoch      int64
+}
+
+// Find the first monthly anniversary strictly after at. Always calculate from
+// the purchase day so a short month doesn't shift later anniversaries.
+func nextMonthlyIndex(anchor, at time.Time) int {
+	anchor, at = anchor.In(billingZone), at.In(billingZone)
+	index := max(1, (at.Year()-anchor.Year())*12+int(at.Month()-anchor.Month()))
+	if !addBillingMonths(anchor, index).After(at) {
+		index++
+	}
+	return index
+}
+
+// Keep future paid periods, giving up only the remainder of this billing month.
+// The actual reset schedule and the number of traffic resets are irrelevant.
+func renewalBase(now, anchor, expires time.Time) time.Time {
+	boundary := addBillingMonths(anchor, nextMonthlyIndex(anchor, now))
+	if !boundary.Before(expires) {
+		return now
+	}
+	return expires.Add(-boundary.Sub(now))
 }
 
 func subscriptionForUpdate(ctx context.Context, tx pgx.Tx, uid int64) (subscriptionState, error) {
+	return lockSubscription(ctx, tx, uid, false)
+}
+
+func lockSubscription(ctx context.Context, tx pgx.Tx, uid int64, skipLocked bool) (subscriptionState, error) {
 	var sub subscriptionState
-	err := tx.QueryRow(ctx, `SELECT COALESCE(plan_id,0),subscription_managed,subscription_expires_at,next_reset_at,reset_anchor_at,reset_index,quota_epoch FROM users WHERE id=$1 AND enabled FOR UPDATE`, uid).Scan(&sub.PlanID, &sub.Managed, &sub.Expires, &sub.NextReset, &sub.Anchor, &sub.ResetIndex, &sub.Epoch)
+	query := `SELECT COALESCE(plan_id,0),subscription_managed,subscription_expires_at,next_reset_at,billing_anchor_at,reset_index,quota_epoch FROM users WHERE id=$1 AND enabled FOR NO KEY UPDATE`
+	if skipLocked {
+		query += " SKIP LOCKED"
+	}
+	err := tx.QueryRow(ctx, query, uid).Scan(&sub.PlanID, &sub.Managed, &sub.Expires, &sub.NextReset, &sub.BillingAnchor, &sub.ResetIndex, &sub.Epoch)
 	return sub, err
 }
 
@@ -41,17 +74,16 @@ func purchasedDates(now time.Time, sub subscriptionState, samePlan bool, cycle s
 	if months == 0 {
 		return nil, nil, nil
 	} // One-time quota: permanent, no automatic resets.
-	if samePlan && sub.Managed && sub.Expires == nil && sub.NextReset != nil {
-		// An administrator can make a recurring subscription permanent. Renewal
-		// must not turn that personal expiry setting back into a finite date.
-		next := addBillingMonths(now, 1)
-		return nil, &next, nil
-	}
 	base := now
-	if samePlan && sub.Managed && sub.Expires != nil && sub.Expires.After(now) && sub.NextReset != nil && sub.NextReset.After(now) {
-		// Discard only the unconsumed part of the current quota period. Future
-		// paid time remains, followed by the newly purchased duration.
-		base = sub.Expires.Add(-sub.NextReset.Sub(now))
+	if samePlan && sub.Managed && sub.BillingAnchor != nil {
+		if sub.Expires == nil {
+			// A recurring subscription made permanent by an administrator stays permanent.
+			next := addBillingMonths(now, 1)
+			return nil, &next, nil
+		}
+		if sub.Expires.After(now) {
+			base = renewalBase(now, *sub.BillingAnchor, *sub.Expires)
+		}
 	}
 	expires := addBillingMonths(base, months)
 	if expires.After(addBillingMonths(now, 1200)) {
@@ -65,39 +97,52 @@ func purchasedDates(now time.Time, sub subscriptionState, samePlan bool, cycle s
 }
 
 func resetDueSubscription(ctx context.Context, tx pgx.Tx, uid int64, sub *subscriptionState, now time.Time) (bool, error) {
-	if !sub.Managed || sub.NextReset == nil || sub.NextReset.After(now) {
+	due := sub.NextReset
+	if !sub.Managed || due == nil || due.After(now) {
 		return false, nil
 	}
 	if sub.Expires != nil && !sub.Expires.After(now) {
-		_, e := tx.Exec(ctx, "UPDATE users SET next_reset_at=NULL WHERE id=$1", uid)
+		_, e := tx.Exec(ctx, "UPDATE users SET next_reset_at=NULL,resources_revision=resources_revision+1 WHERE id=$1", uid)
 		sub.NextReset = nil
 		return false, e
 	}
-	if sub.Anchor == nil {
-		return false, errors.New("subscription reset anchor missing")
+	if sub.BillingAnchor == nil {
+		return false, errors.New("subscription billing anchor missing")
 	}
-	index := sub.ResetIndex
-	var next time.Time
-	for {
+	anchor := *sub.BillingAnchor
+	// An early reset replaces the next scheduled reset. Several early resets
+	// in one month must not consume additional future monthly slots.
+	index := nextMonthlyIndex(anchor, *due)
+	if sub.ResetIndex >= index {
 		index++
-		next = addBillingMonths(*sub.Anchor, index)
-		if next.After(now) {
-			break
-		}
-		if index > 120000 {
-			return false, errors.New("invalid reset index")
-		}
+	}
+	starts := []int64{due.Unix()}
+	next := addBillingMonths(anchor, index)
+	for !next.After(now) {
+		// Capture every missed boundary for late traffic reports.
+		starts = append(starts, next.Unix())
+		index++
+		next = addBillingMonths(anchor, index)
 	}
 	if sub.Expires != nil && next.After(*sub.Expires) {
 		next = *sub.Expires
 	}
-	_, e := tx.Exec(ctx, "UPDATE users SET quota_epoch=quota_epoch+1,traffic_base_bytes=0,actual_traffic_base_bytes=0,resources_revision=resources_revision+1,next_reset_at=$2,reset_index=$3 WHERE id=$1", uid, next, index)
-	if e == nil {
-		sub.Epoch++
-		sub.NextReset = &next
-		sub.ResetIndex = index
+	periods := int64(len(starts))
+	_, e := tx.Exec(ctx, `UPDATE users SET quota_epoch=quota_epoch+$4,traffic_base_bytes=0,actual_traffic_base_bytes=0,
+ resources_revision=resources_revision+1,next_reset_at=$2,reset_index=$3 WHERE id=$1`,
+		uid, next, index, periods)
+	if e != nil {
+		return false, e
 	}
-	return true, e
+	if _, e = tx.Exec(ctx, `INSERT INTO usage_periods(user_id,epoch,started_unix)
+ SELECT $1,$2+ordinality,started FROM unnest($3::bigint[]) WITH ORDINALITY AS period(started,ordinality)
+ ON CONFLICT(user_id,epoch) DO UPDATE SET started_unix=excluded.started_unix`, uid, sub.Epoch, starts); e != nil {
+		return false, e
+	}
+	sub.Epoch += periods
+	sub.NextReset = &next
+	sub.ResetIndex = index
+	return true, nil
 }
 
 func (s *Server) RunSubscriptionClock(ctx context.Context) {
@@ -119,12 +164,12 @@ func (s *Server) RunSubscriptionClock(ctx context.Context) {
 }
 
 func (s *Server) resetDueSubscriptions(ctx context.Context, now time.Time) error {
-	tx, e := s.ruleTx(ctx)
+	tx, e := s.Pool.Begin(ctx)
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback(ctx)
-	rows, e := tx.Query(ctx, "SELECT id FROM users WHERE enabled AND subscription_managed AND next_reset_at<=$1 ORDER BY id LIMIT 200", now)
+	rows, e := tx.Query(ctx, "SELECT id FROM users WHERE enabled AND subscription_managed AND next_reset_at<=$1 ORDER BY id LIMIT 200 FOR UPDATE SKIP LOCKED", now)
 	if e != nil {
 		return e
 	}
@@ -132,20 +177,15 @@ func (s *Server) resetDueSubscriptions(ctx context.Context, now time.Time) error
 	if e != nil {
 		return e
 	}
-	changed := false
 	for _, id := range ids {
 		sub, e := subscriptionForUpdate(ctx, tx, id)
 		if e != nil {
 			return e
 		}
-		c, e := resetDueSubscription(ctx, tx, id, &sub, now)
+		_, e = resetDueSubscription(ctx, tx, id, &sub, now)
 		if e != nil {
 			return e
 		}
-		changed = changed || c
-	}
-	if changed {
-		return finishRules(ctx, tx)
 	}
 	return tx.Commit(ctx)
 }

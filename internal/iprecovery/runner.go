@@ -56,6 +56,8 @@ type jobResult struct {
 	done, changed   bool
 }
 
+var ErrNoNewObservation = errors.New("waiting for a fresh IP reachability observation")
+
 func (r *Runner) Run(ctx context.Context) {
 	cfg := r.Config
 	if !cfg.Enabled {
@@ -137,7 +139,7 @@ func (r *Runner) Run(ctx context.Context) {
 	defer tick.Stop()
 	probe := func() {
 		reachable, err := r.Probe(ctx, cfg.TargetIP)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, ErrNoNewObservation) {
 			return
 		}
 		status.CheckedUnix = r.Now().Unix()

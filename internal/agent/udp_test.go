@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"net"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,18 +28,10 @@ func TestUDPDirectPreservesDatagramsAndMetersPayloadOnly(t *testing.T) {
 			echo.WriteToUDP(b[:n], addr)
 		}
 	}()
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	engine, err := NewEngine(state, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
+	engine := NewEngine(100)
 	defer engine.Close()
 	config := &pb.ControlMessage{Users: []*pb.UserPolicy{{Id: 1, Enabled: true, QuotaUnlimited: true}}, Rules: []*pb.Rule{{Id: 1, UserId: 1, Enabled: true, Protocol: "udp", ListenHost: "127.0.0.1", Targets: []string{echo.LocalAddr().String()}}}}
-	if err = engine.Apply(config); err != nil {
+	if err = engine.applyFixture(config); err != nil {
 		t.Fatal(err)
 	}
 	listener := engine.udpListeners[1]
@@ -67,14 +58,14 @@ func TestUDPDirectPreservesDatagramsAndMetersPayloadOnly(t *testing.T) {
 		used += int64(2 * len(p))
 	}
 	deadline := time.Now().Add(time.Second)
-	for engine.counters[1].Load() != used && time.Now().Before(deadline) {
+	for engine.fixtureBytes(1) != used && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if engine.counters[1].Load() != used {
-		t.Fatal("UDP overhead charged or payload lost", engine.counters[1].Load(), used)
+	if engine.fixtureBytes(1) != used {
+		t.Fatal("UDP overhead charged or payload lost", engine.fixtureBytes(1), used)
 	}
 	config.Rules[0].Enabled = false
-	if err = engine.Apply(config); err != nil {
+	if err = engine.applyFixture(config); err != nil {
 		t.Fatal(err)
 	}
 	if engine.udpListeners[1] != nil {
@@ -145,7 +136,7 @@ func TestNativeUDPUnknownProbeIsSilent(t *testing.T) {
 	engine, _, config, _ := h2Fixture(t, "127.0.0.1:9")
 	config.Node.TunnelProtocol = "plain_udp"
 	config.EgressRules[0].Protocol = "udp"
-	if err := engine.Apply(config); err != nil {
+	if err := engine.applyFixture(config); err != nil {
 		t.Fatal(err)
 	}
 	if engine.syncError != "" {
@@ -190,7 +181,7 @@ func TestUDPStreamTunnelTransportCombinations(t *testing.T) {
 			rule.Protocol = "udp"
 			rule.TunnelProtocol = mode
 			rule.Tls.Fingerprint = "off"
-			if err = engine.Apply(config); err != nil {
+			if err = engine.applyFixture(config); err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -218,26 +209,19 @@ func TestUDPStreamTunnelTransportCombinations(t *testing.T) {
 	}
 }
 
-func TestUDPAllowanceNeverSplitsDatagram(t *testing.T) {
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
+func TestUDPQuotaPolicyKeepsFreeRoutesAvailable(t *testing.T) {
+	a := testAccount(0)
+	a.configure(&pb.UserPolicy{Enabled: true, QuotaBlocked: true})
+	e := NewEngine(0)
+	defer e.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session := &udpAssociation{listener: &udpListener{runtime: &ruleRuntime{}}, ctx: ctx, cancel: cancel}
+	if !e.allowUDPPacket(session, a, 32) {
+		t.Fatal("zero-rate route was blocked")
 	}
-	defer state.Close()
-	a := newAccount(1, DiskUser{Issued: 5}, state)
-	if err = a.configure(&pb.UserPolicy{Id: 1, Enabled: true, Issued: 5}); err != nil {
-		t.Fatal(err)
-	}
-	if err = a.takeDatagram(6); err == nil {
-		t.Fatal("partial allowance accepted a larger packet")
-	}
-	if a.disk.Spent != 0 {
-		t.Fatal("rejected datagram consumed allowance")
-	}
-	if err = a.takeDatagram(5); err != nil {
-		t.Fatal(err)
-	}
-	if err = a.takeDatagram(0); err == nil {
-		t.Fatal("exhausted user can continue zero-length packets")
+	session.rate = 10000
+	if e.allowUDPPacket(session, a, 0) || ctx.Err() == nil {
+		t.Fatal("paid route remained permitted after quota exhaustion")
 	}
 }

@@ -19,7 +19,9 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Control_Connect_FullMethodName = "/nekopass.v1.Control/Connect"
+	Control_Connect_FullMethodName        = "/nekopass.v1.Control/Connect"
+	Control_ReportTraffic_FullMethodName  = "/nekopass.v1.Control/ReportTraffic"
+	Control_ClaimHandshake_FullMethodName = "/nekopass.v1.Control/ClaimHandshake"
 )
 
 // ControlClient is the client API for Control service.
@@ -27,6 +29,8 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type ControlClient interface {
 	Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[AgentMessage, ControlMessage], error)
+	ReportTraffic(ctx context.Context, in *TrafficBatch, opts ...grpc.CallOption) (*TrafficReceipt, error)
+	ClaimHandshake(ctx context.Context, in *HandshakeClaim, opts ...grpc.CallOption) (*HandshakeReceipt, error)
 }
 
 type controlClient struct {
@@ -50,11 +54,33 @@ func (c *controlClient) Connect(ctx context.Context, opts ...grpc.CallOption) (g
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Control_ConnectClient = grpc.BidiStreamingClient[AgentMessage, ControlMessage]
 
+func (c *controlClient) ReportTraffic(ctx context.Context, in *TrafficBatch, opts ...grpc.CallOption) (*TrafficReceipt, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TrafficReceipt)
+	err := c.cc.Invoke(ctx, Control_ReportTraffic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) ClaimHandshake(ctx context.Context, in *HandshakeClaim, opts ...grpc.CallOption) (*HandshakeReceipt, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(HandshakeReceipt)
+	err := c.cc.Invoke(ctx, Control_ClaimHandshake_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ControlServer is the server API for Control service.
 // All implementations must embed UnimplementedControlServer
 // for forward compatibility.
 type ControlServer interface {
 	Connect(grpc.BidiStreamingServer[AgentMessage, ControlMessage]) error
+	ReportTraffic(context.Context, *TrafficBatch) (*TrafficReceipt, error)
+	ClaimHandshake(context.Context, *HandshakeClaim) (*HandshakeReceipt, error)
 	mustEmbedUnimplementedControlServer()
 }
 
@@ -67,6 +93,12 @@ type UnimplementedControlServer struct{}
 
 func (UnimplementedControlServer) Connect(grpc.BidiStreamingServer[AgentMessage, ControlMessage]) error {
 	return status.Errorf(codes.Unimplemented, "method Connect not implemented")
+}
+func (UnimplementedControlServer) ReportTraffic(context.Context, *TrafficBatch) (*TrafficReceipt, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReportTraffic not implemented")
+}
+func (UnimplementedControlServer) ClaimHandshake(context.Context, *HandshakeClaim) (*HandshakeReceipt, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ClaimHandshake not implemented")
 }
 func (UnimplementedControlServer) mustEmbedUnimplementedControlServer() {}
 func (UnimplementedControlServer) testEmbeddedByValue()                 {}
@@ -96,13 +128,58 @@ func _Control_Connect_Handler(srv interface{}, stream grpc.ServerStream) error {
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Control_ConnectServer = grpc.BidiStreamingServer[AgentMessage, ControlMessage]
 
+func _Control_ReportTraffic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TrafficBatch)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).ReportTraffic(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_ReportTraffic_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).ReportTraffic(ctx, req.(*TrafficBatch))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_ClaimHandshake_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(HandshakeClaim)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).ClaimHandshake(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_ClaimHandshake_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).ClaimHandshake(ctx, req.(*HandshakeClaim))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Control_ServiceDesc is the grpc.ServiceDesc for Control service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var Control_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "nekopass.v1.Control",
 	HandlerType: (*ControlServer)(nil),
-	Methods:     []grpc.MethodDesc{},
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ReportTraffic",
+			Handler:    _Control_ReportTraffic_Handler,
+		},
+		{
+			MethodName: "ClaimHandshake",
+			Handler:    _Control_ClaimHandshake_Handler,
+		},
+	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "Connect",

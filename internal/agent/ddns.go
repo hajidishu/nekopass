@@ -53,31 +53,25 @@ func (e *Engine) publishDDNS(ctx context.Context, status *pb.DDNSStatus) {
 
 func (e *Engine) runDDNS(ctx context.Context, config *pb.DDNSConfig) {
 	cfg := ddnsConfiguration(config)
-	if err := cfg.Normalize(); err != nil {
+	if err := cfg.NormalizeDiscovery(); err != nil {
 		e.publishDDNS(ctx, &pb.DDNSStatus{Generation: config.Generation, State: "error", Error: "DDNS 配置无效"})
 		return
 	}
 	client := e.ddnsClient()
 	defer client.Close()
 	status := &pb.DDNSStatus{Generation: config.Generation}
-	lastIPv4, lastIPv6, zone := "", "", cfg.ZoneID
-	var reconciled4, reconciled6 time.Time
 	for ctx.Err() == nil {
-		// Allow three bounded address attempts per family and DNS API calls.
+		// Allow three bounded address attempts per family.
 		cycle, finishCycle := context.WithTimeout(ctx, 180*time.Second)
 		now := time.Now()
 		status.CheckedUnix = now.Unix()
 		status.Error = ""
 		status.ObservedIpv4, status.ObservedIpv6 = "", ""
-		if status.UpdatedUnix > status.CheckedUnix {
-			status.UpdatedUnix = status.CheckedUnix
-		}
 		errors := []string{}
 		successes := 0
 		for _, family := range []struct {
 			enabled, v6 bool
-			kind        string
-		}{{cfg.IPv4, false, "A"}, {cfg.IPv6, true, "AAAA"}} {
+		}{{cfg.IPv4, false}, {cfg.IPv6, true}} {
 			if !family.enabled {
 				continue
 			}
@@ -90,39 +84,12 @@ func (e *Engine) runDDNS(ctx context.Context, config *pb.DDNSConfig) {
 				errors = append(errors, label+"："+err.Error())
 				continue
 			}
-			last, reconciled := lastIPv4, reconciled4
 			if family.v6 {
 				status.ObservedIpv6 = ip
 			} else {
 				status.ObservedIpv4 = ip
 			}
-			if family.v6 {
-				last, reconciled = lastIPv6, reconciled6
-			}
-			if last == ip && now.Sub(reconciled) < time.Hour {
-				successes++
-				continue
-			}
-			if zone == "" {
-				zone, err = client.Zone(cycle, cfg)
-			}
-			if err == nil {
-				var changed bool
-				changed, err = client.Sync(cycle, cfg, zone, family.kind, ip)
-				if err == nil && changed {
-					status.UpdatedUnix = time.Now().Unix()
-				}
-			}
-			if err != nil {
-				errors = append(errors, label+"："+err.Error())
-				continue
-			}
 			successes++
-			if family.v6 {
-				lastIPv6, status.Ipv6, reconciled6 = ip, ip, now
-			} else {
-				lastIPv4, status.Ipv4, reconciled4 = ip, ip, now
-			}
 		}
 		status.State = "ok"
 		if len(errors) > 0 {
@@ -133,9 +100,6 @@ func (e *Engine) runDDNS(ctx context.Context, config *pb.DDNSConfig) {
 			status.Error = strings.Join(errors, "；")
 		}
 		status.CheckedUnix = time.Now().Unix()
-		if status.UpdatedUnix > status.CheckedUnix {
-			status.UpdatedUnix = status.CheckedUnix
-		}
 		finishCycle()
 		e.publishDDNS(ctx, status)
 		timer := time.NewTimer(time.Duration(cfg.IntervalSeconds) * time.Second)

@@ -49,7 +49,10 @@ func appendMeteringControl(ctx context.Context, tx pgx.Tx, node int64, version i
 		ids = append(ids, u.Id)
 	}
 	if version >= 25 {
-		rows, err = tx.Query(ctx, `SELECT u.id,u.enabled,(u.quota_bytes>=0 AND (u.traffic_base_bytes>=u.quota_bytes OR u.traffic_base_bytes+COALESCE((SELECT sum(charged_bytes) FROM current_grants WHERE user_id=u.id),0)>=u.quota_bytes OR u.traffic_base_bytes+COALESCE((SELECT sum(issued-released+unlimited_spent) FROM current_grants WHERE user_id=u.id),0)>u.quota_bytes)) FROM user_entitlements u WHERE u.id=ANY($1::bigint[])`, ids)
+		rows, err = tx.Query(ctx, `SELECT u.id,u.enabled,(u.quota_bytes>=0 AND
+ (u.traffic_base_bytes+COALESCE((SELECT sum(charged_bytes) FROM current_grants WHERE user_id=u.id),0)>=u.quota_bytes
+ OR ($2 AND u.traffic_base_bytes+COALESCE((SELECT sum(issued-released+unlimited_spent) FROM current_grants WHERE user_id=u.id),0)>u.quota_bytes)))
+ FROM user_entitlements u WHERE u.id=ANY($1::bigint[])`, ids, version < pb.IncrementalUsageVersion)
 		if err != nil {
 			return err
 		}

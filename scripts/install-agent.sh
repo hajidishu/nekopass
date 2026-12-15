@@ -11,7 +11,7 @@ write_updater_payload() { return 1; }
 
 SERVER=''; TOKEN=''; TOKEN_FILE=''; PANEL_URL=''; INSTALL_TOKEN=''
 DOWNLOAD_BASE='https://github.com/hajidishu/nekopass/releases/download'
-VERSION='v0.20.5'; ARCH='auto'; BINARY_URL=''
+VERSION='v0.20.6'; ARCH='auto'; BINARY_URL=''
 SERVICE='nekopass-agent'
 NO_START=0; DRY_RUN=0; WORK=''; CHANGED=0; WAS_ACTIVE=0; WAS_ENABLED=0; STATE_BACKUP=''; RESET_STATE=0
 usage() {
@@ -20,7 +20,7 @@ Nekopass Agent installer (Linux + systemd, run as root)
 
 Direct mode:
   bash install-agent.sh -s https://panel.example.com:9443 -t NODE_TOKEN \
-    -d https://github.com/hajidishu/nekopass/releases/download -v v0.20.5
+    -d https://github.com/hajidishu/nekopass/releases/download -v v0.20.6
 
 Legacy installation credential (compatibility only):
   bash install-agent.sh -p https://panel.example.com -i INSTALL_TOKEN
@@ -31,7 +31,7 @@ Legacy installation credential (compatibility only):
   -p, --panel-url URL          Legacy install-token API root; unused with --server/--token
   -i, --install-token TOKEN    One-time node-specific installation credential
   -d, --download-base URL      HTTPS release directory
-  -v, --version VERSION        Release directory name; default v0.20.5
+  -v, --version VERSION        Release directory name; default v0.20.6
   -a, --arch ARCH              auto, amd64 or arm64
       --binary-url URL        Override architecture binary download URL
       --service-name NAME     Default nekopass-agent; isolated suffix allowed
@@ -40,8 +40,8 @@ Legacy installation credential (compatibility only):
   -h, --help                  Show this help
 
 New hosts install normally; existing services overwrite the binary and agent.env.
-Supplied --server/--token values replace old connection settings. Local accounting
-state is retained when using the same credentials. No bandwidth/port/resource flags are needed:
+Supplied --server/--token values replace old connection settings.
+No bandwidth/port/resource flags are needed:
 those settings are delivered by the control panel.
 The release installer also installs the service menu: nekopassctl
 HELP
@@ -248,6 +248,11 @@ REPORTED_VERSION=$(awk '{print $2}' "$WORK/version-check")
 [[ "$REPORTED_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Unexpected release version'
 [[ "$VERSION" == latest || "$VERSION" == "$REPORTED_VERSION" ]] || die 'Downloaded binary version mismatch'
 VERSION=$REPORTED_VERSION
+AGENT_RUNTIME_ARGS="-state $STATE_DIR/state.db"
+if "$WORK/agent" -h 2>&1 | grep -q -- '-runtime-dir'; then
+ AGENT_RUNTIME_ARGS="-runtime-dir $STATE_DIR"
+ RESET_STATE=0
+fi
 id -u "$SERVICE" >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin "$SERVICE"
 install -d -m 755 "$(dirname "$BIN")" "$CONFIG_DIR"
 for key in binary env unit; do
@@ -278,7 +283,7 @@ Type=simple
 User=$SERVICE
 Group=$SERVICE
 EnvironmentFile=$ENV_FILE
-ExecStart=$BIN -state $STATE_DIR/state.db
+ExecStart=$BIN $AGENT_RUNTIME_ARGS
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30

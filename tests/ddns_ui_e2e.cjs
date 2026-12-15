@@ -19,7 +19,7 @@ const server=http.createServer((req,res)=>{
  try{
   browser=await chromium.launch({headless:true,...(process.env.NEKOPASS_BROWSER?{executablePath:process.env.NEKOPASS_BROWSER}:{})});
   // Simulate an existing configuration without the new fields.
-  let saved={enabled:true,provider:'cloudflare',record_name:'node.example.test',zone_id:'',token:'fixture-token',ipv4:true,ipv6:true,interval_seconds:300,ttl:300,ipv4_url:'https://ip4.example.test',ipv6_url:'https://ip6.example.test',use_for_ingress:true,use_for_egress:true};
+  let saved={enabled:true,provider:'cloudflare',record_name:'node.example.test',zone_id:'',token:'fixture-token',ipv4:true,ipv6:true,interval_seconds:300,ttl:300,ipv4_url:'https://ip4.example.test',ipv6_url:'https://ip6.example.test'};
   let version=30;
   const writes=[],errors=[];
   const page=await browser.newPage();page.on('pageerror',e=>errors.push(e.message));
@@ -38,6 +38,7 @@ const server=http.createServer((req,res)=>{
   const filterLabel=page.locator('.el-checkbox').filter({hasText:'忽略内网 IP 和回环地址'});
   await page.goto('http://127.0.0.1:'+server.address().port+'/admin/nodes/6/ddns');
   await page.getByText('IPv4 获取地址',{exact:true}).waitFor();
+  assert.equal(await page.getByText('使用此域名',{exact:true}).count(),0);
   assert.equal(await filterLabel.isVisible(),false);
   await selectSource('通过网卡获取');
   assert.equal(await filter.isChecked(),true);
@@ -48,6 +49,8 @@ const server=http.createServer((req,res)=>{
   await page.getByRole('button',{name:'保存并下发',exact:true}).click();await persisted;
   assert.equal(writes[0].ip_source,'interface');assert.equal(writes[0].ignore_private_ips,false);
   assert.equal(writes[0].ipv4_url,'https://ip4.example.test');
+  assert.equal('use_for_ingress' in writes[0],false);
+  assert.equal('use_for_egress' in writes[0],false);
   await page.reload();await filterLabel.waitFor();
   assert.equal(await filter.isChecked(),false);
   await selectSource('通过公网 API 查询');

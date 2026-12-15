@@ -156,7 +156,7 @@ func TestClientTCPBrutalOnlyTouchesUserFacingTCP(t *testing.T) {
 	c.Node.IdleTimeoutSeconds = 300
 	c.Users = []*pb.UserPolicy{{Id: 7, Enabled: true, QuotaUnlimited: true, MaxConnections: 100}}
 	c.Rules = []*pb.Rule{{Id: 101, UserId: 7, Enabled: true, Protocol: "tcp", ListenHost: "127.0.0.1", Targets: []string{target}}, {Id: 102, UserId: 7, Enabled: true, Protocol: "udp", ListenHost: "127.0.0.1", Targets: []string{randomUDPEcho(t)}}}
-	if err := e.Apply(c); err != nil {
+	if err := e.applyFixture(c); err != nil {
 		t.Fatal(err)
 	}
 	user, err := net.Dial("tcp", e.listeners[101].ln.Addr().String())
@@ -197,8 +197,8 @@ func TestClientTCPBrutalOnlyTouchesUserFacingTCP(t *testing.T) {
 	if err != nil || report.Error != "" {
 		t.Fatal("parameter setup interrupted reporting", report, err)
 	}
-	if e.counters[101].Load() != 16 {
-		t.Fatal("TCP configuration changed payload accounting", e.counters[101].Load())
+	if e.fixtureBytes(101) != 16 {
+		t.Fatal("TCP configuration changed payload accounting", e.fixtureBytes(101))
 	}
 }
 
@@ -209,7 +209,7 @@ func TestClientTCPBrutalSharedSNIPreservesEndToEndTLS(t *testing.T) {
 	e.clientTCPBrutal.kernel = kernel
 	c.Node.ClientTcpBrutalEnabled = true
 	c.Node.BandwidthUpBps = 1250000
-	if err := e.Apply(c); err != nil {
+	if err := e.applyFixture(c); err != nil {
 		t.Fatal(err)
 	}
 	client, err := tls.Dial("tcp", address, tlsConfig)

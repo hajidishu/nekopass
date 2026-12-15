@@ -84,7 +84,7 @@ func mustPort(t *testing.T, port string) int {
 	return value
 }
 
-func TestOnlineNodeReceivesEndpointAfterSettingsSave(t *testing.T) {
+func TestOnlineNodeKeepsLocalEndpointAfterSettingsSave(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -138,7 +138,7 @@ func TestOnlineNodeReceivesEndpointAfterSettingsSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := stream.Recv()
-	if err != nil || result.ControlEndpoint != "http://localhost:"+port {
-		t.Fatal("new endpoint not sent to connected node", result, err)
+	if err != nil || result.ControlEndpoint != "" {
+		t.Fatal("panel unexpectedly sent a new endpoint", result, err)
 	}
 }

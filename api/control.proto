@@ -2,7 +2,24 @@ syntax = "proto3";
 package nekopass.v1;
 option go_package = "github.com/nekopass/nekopass/internal/protocol";
 
-service Control { rpc Connect(stream AgentMessage) returns (stream ControlMessage); }
+service Control {
+  rpc Connect(stream AgentMessage) returns (stream ControlMessage);
+  rpc ReportTraffic(TrafficBatch) returns (TrafficReceipt);
+  rpc ClaimHandshake(HandshakeClaim) returns (HandshakeReceipt);
+}
+
+message TrafficBatch {
+  bytes report_id = 1;
+  repeated TrafficDelta deltas = 2;
+}
+message TrafficDelta {
+  int64 route_id = 1;
+  int64 occurred_unix = 2;
+  int64 bytes = 3;
+}
+message TrafficReceipt { bytes report_id = 1; }
+message HandshakeClaim { bytes digest = 1; int64 expires_unix = 2; }
+message HandshakeReceipt { bool claimed = 1; }
 
 message Usage {
   int64 user_id = 1;
@@ -93,12 +110,14 @@ message Rule {
   RandomConfig random = 37;
   TunnelCongestion congestion = 38;
   MuxConfig mux = 39;
+  int64 billing_route_id = 40;
 }
 message EgressPeer {
  int64 node_id = 1; string host = 2; int32 port = 3; string token = 4;
  string protocol = 5; TLSClientConfig tls = 6; int32 weight = 7; bool standby = 8; int64 traffic_rate = 9; RandomConfig random = 10;
  TunnelCongestion congestion = 11;
  MuxConfig mux = 12;
+ int64 billing_route_id = 13;
 }
 message OriginTLSConfig { bool enabled = 1; string server_name = 2; string root_ca = 3; repeated string alpn = 4; }
 message SharedTLSInbound {
@@ -238,6 +257,7 @@ message NodeConfig {
  bool brutal_enabled = 30;
  bool client_tcp_brutal_enabled = 31;
  MuxConfig mux = 32;
+ int64 refresh_addresses_unix = 34;
  bool proxy_nyanpass_compat = 33;
 }
 

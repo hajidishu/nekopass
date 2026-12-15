@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"net"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -46,7 +45,7 @@ func randomUDPFixture(t testing.TB, name, target string) (*Engine, *h2Transport,
 	c.EgressRules[0].Protocol = "udp"
 	r.TunnelProtocol = "random_udp"
 	r.Protocol = "udp"
-	if err := e.Apply(c); err != nil {
+	if err := e.applyFixture(c); err != nil {
 		t.Fatal(err)
 	}
 	return e, h, c, r
@@ -89,7 +88,7 @@ func TestRandomUDPAlgorithmsMultiplexAndAuthorization(t *testing.T) {
 			grant.Targets = []string{secondTarget}
 			c.EgressRules = append(c.EgressRules, grant)
 			c.Revision++
-			if err := exit.Apply(c); err != nil {
+			if err := exit.applyFixture(c); err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -335,15 +334,7 @@ func TestRandomUDPMeteringFreeAndFinite(t *testing.T) {
 		t.Run(strconv.FormatInt(rate, 10), func(t *testing.T) {
 			target := randomUDPEcho(t)
 			_, _, _, r := randomUDPFixture(t, tunnelcrypto.ChaCha20Poly1305, target)
-			state, err := OpenState(filepath.Join(t.TempDir(), "entry.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer state.Close()
-			entry, err := NewEngine(state, 100)
-			if err != nil {
-				t.Fatal(err)
-			}
+			entry := NewEngine(100)
 			defer entry.Close()
 			r.Enabled = true
 			r.Protocol = "udp"
@@ -355,7 +346,7 @@ func TestRandomUDPMeteringFreeAndFinite(t *testing.T) {
 			if rate == 0 {
 				user.Issued = 0
 			}
-			if err = entry.Apply(&pb.ControlMessage{Node: &pb.NodeConfig{Enabled: true, MaxConnections: 100, DialTimeoutSeconds: 8, SecurityConfigured: true}, Users: []*pb.UserPolicy{user}, Rules: []*pb.Rule{r}}); err != nil {
+			if err := entry.applyFixture(&pb.ControlMessage{Node: &pb.NodeConfig{Enabled: true, MaxConnections: 100, DialTimeoutSeconds: 8, SecurityConfigured: true}, Users: []*pb.UserPolicy{user}, Rules: []*pb.Rule{r}}); err != nil {
 				t.Fatal(err)
 			}
 			client, err := net.DialUDP("udp", nil, entry.udpListeners[r.Id].conn.LocalAddr().(*net.UDPAddr))
@@ -372,14 +363,12 @@ func TestRandomUDPMeteringFreeAndFinite(t *testing.T) {
 				t.Fatal("payload", err)
 			}
 			until := time.Now().Add(time.Second)
-			for entry.counters[r.Id].Load() != 20 && time.Now().Before(until) {
+			for entry.fixtureBytes(r.Id) != 20 && time.Now().Before(until) {
 				time.Sleep(time.Millisecond)
 			}
-			entry.users[5].mu.Lock()
-			raw, charged := entry.users[5].disk.Traffic, entry.users[5].disk.Charged
-			entry.users[5].mu.Unlock()
-			if raw != 20 || charged != 20*rate/10000 {
-				t.Fatal("overhead charged or multiplier lost", raw, charged, rate)
+			raw := entry.fixtureBytes(r.Id)
+			if raw != 20 {
+				t.Fatal("overhead charged or multiplier lost", raw, rate)
 			}
 		})
 	}
@@ -398,7 +387,7 @@ func TestRandomUDPACLRevocationAndKeyRotation(t *testing.T) {
 	c.Node.SecurityConfigured = true
 	c.Node.TargetDenyCidrs = networkpolicy.Defaults()
 	c.Revision++
-	if err = exit.Apply(c); err != nil {
+	if err := exit.applyFixture(c); err != nil {
 		t.Fatal(err)
 	}
 	if denied, err := h.randomUDP.Dial(ctx, ctx, r, target, &queued); err != errTunnelTarget {
@@ -417,7 +406,7 @@ func TestRandomUDPACLRevocationAndKeyRotation(t *testing.T) {
 	c.Node.Random.Key = key
 	r.Random.Key = key
 	c.Revision++
-	if err = exit.Apply(c); err != nil {
+	if err := exit.applyFixture(c); err != nil {
 		t.Fatal(err)
 	}
 	peer, err := h.randomUDP.Dial(ctx, ctx, r, target, &queued)

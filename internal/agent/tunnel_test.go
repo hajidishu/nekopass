@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -35,20 +34,12 @@ func TestPlainTunnelValidatesLinkAndRuleTarget(t *testing.T) {
 	}
 	port := reservation.Addr().(*net.TCPAddr).Port
 	reservation.Close()
-	state, err := OpenState(filepath.Join(t.TempDir(), "tunnel.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	engine, err := NewEngine(state, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
+	engine := NewEngine(100)
 	defer engine.Close()
 	secret := strings.Repeat("a", 64)
 	rule := &pb.Rule{Id: 11, IngressNodeId: 2, EgressNodeId: 3, TunnelHost: "127.0.0.1", TunnelPort: int32(port), TunnelToken: secret, TunnelProtocol: "plain_tcp", Targets: []string{target.Addr().String()}, Balance: "random"}
 	config := &pb.ControlMessage{Revision: 1, Node: &pb.NodeConfig{NodeId: 3, Enabled: true, TunnelExitEnabled: true, TunnelProtocol: "plain_tcp", TunnelListenHost: "127.0.0.1", TunnelListenPort: int32(port), MaxConnections: 100}, TunnelLinks: []*pb.TunnelLink{{IngressNodeId: 2, Token: secret}}, EgressRules: []*pb.EgressRule{{RuleId: 11, IngressNodeId: 2, Targets: []string{target.Addr().String()}}}}
-	if err = engine.Apply(config); err != nil {
+	if err := engine.Apply(config); err != nil {
 		t.Fatal(err)
 	}
 	r := newRuleRuntime(rule)
@@ -76,7 +67,7 @@ func TestPlainTunnelValidatesLinkAndRuleTarget(t *testing.T) {
 		}
 	}
 	config.EgressRules = nil
-	if err = engine.Apply(config); err != nil {
+	if err := engine.Apply(config); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = dialTunnel(ctx, rule, rule.Targets[0]); err == nil {

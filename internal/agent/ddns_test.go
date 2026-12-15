@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,7 +31,7 @@ func waitDDNS(t *testing.T, e *Engine, generation int64, state string) *pb.DDNSS
 	return nil
 }
 
-func TestDDNSInterfaceSourcePersistsAndAvoidsPublicAPI(t *testing.T) {
+func TestDDNSInterfaceReportsAddressesWithoutProviderCalls(t *testing.T) {
 	var writes atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/ip4" || r.URL.Path == "/ip6" {
@@ -52,16 +51,8 @@ func TestDDNSInterfaceSourcePersistsAndAvoidsPublicAPI(t *testing.T) {
 		fmt.Fprint(w, `{"success":true,"result":[]}`)
 	}))
 	defer server.Close()
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
 	makeEngine := func() *Engine {
-		e, err := NewEngine(state, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		e := NewEngine(0)
 		e.ddnsClient = func() *ddns.Client {
 			return &ddns.Client{APIBase: server.URL, API: server.Client(), IPv4: server.Client(), IPv6: server.Client(), InterfaceIPs: func() ([]netip.Addr, error) {
 				return []netip.Addr{netip.MustParseAddr("10.0.0.7"), netip.MustParseAddr("fd00::7")}, nil
@@ -74,30 +65,16 @@ func TestDDNSInterfaceSourcePersistsAndAvoidsPublicAPI(t *testing.T) {
 	config := &pb.ControlMessage{Node: defaultNodeConfig()}
 	config.Node.Enabled = false
 	config.Node.Ddns = &pb.DDNSConfig{Enabled: true, Generation: 1, Provider: "cloudflare", RecordName: "node.example.test", Token: "fixture-token", ZoneId: strings.Repeat("a", 32), Ipv4: true, Ipv6: true, IntervalSeconds: 60, Ttl: 300, Ipv4Url: server.URL + "/ip4", Ipv6Url: server.URL + "/ip6", IpSource: ddns.IPSourceInterface, IgnorePrivateIps: false}
-	if err = engine.Apply(config); err != nil {
+	if err := engine.Apply(config); err != nil {
 		t.Fatal(err)
 	}
 	status := waitDDNS(t, engine, 1, "ok")
-	if status.Ipv4 != "10.0.0.7" || status.Ipv6 != "fd00::7" || writes.Load() != 2 {
+	if status.ObservedIpv4 != "10.0.0.7" || status.ObservedIpv6 != "fd00::7" || writes.Load() != 0 {
 		t.Fatal("interface DDNS did not update both families", status)
-	}
-	saved, err := state.Config()
-	if err != nil || saved.Node.Ddns.IpSource != ddns.IPSourceInterface || saved.Node.Ddns.IgnorePrivateIps {
-		t.Fatal("interface settings did not persist", err)
-	}
-	engine.Close()
-	restored := makeEngine()
-	defer restored.Close()
-	if err = restored.Apply(saved); err != nil {
-		t.Fatal(err)
-	}
-	waitDDNS(t, restored, 1, "ok")
-	if writes.Load() != 4 {
-		t.Fatal("offline restore did not use interface addresses")
 	}
 }
 
-func TestNodeDDNSLifecycleAndOfflineRestore(t *testing.T) {
+func TestNodeDDNSObservationLifecycle(t *testing.T) {
 	var writes, lookups atomic.Int32
 	var fail6 atomic.Bool
 	var ip4 atomic.Value
@@ -134,16 +111,8 @@ func TestNodeDDNSLifecycleAndOfflineRestore(t *testing.T) {
 		fmt.Fprint(w, `{"success":true,"result":{}}`)
 	}))
 	defer s.Close()
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
 	newEngine := func() *Engine {
-		e, err := NewEngine(state, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		e := NewEngine(0)
 		e.ddnsClient = func() *ddns.Client {
 			return &ddns.Client{APIBase: s.URL, API: s.Client(), IPv4: s.Client(), IPv6: s.Client()}
 		}
@@ -154,15 +123,15 @@ func TestNodeDDNSLifecycleAndOfflineRestore(t *testing.T) {
 	cfg := &pb.ControlMessage{Node: defaultNodeConfig()}
 	cfg.Node.Enabled = false // DNS also runs on a forwarding-disabled node.
 	cfg.Node.Ddns = &pb.DDNSConfig{Enabled: true, Generation: 1, Provider: "cloudflare", RecordName: "node.example.com", Token: "fixture-token", ZoneId: strings.Repeat("a", 32), Ipv4: true, Ipv6: true, IntervalSeconds: 60, Ttl: 300, Ipv4Url: s.URL + "/ip4", Ipv6Url: s.URL + "/ip6"}
-	if err = e.Apply(cfg); err != nil {
+	if err := e.Apply(cfg); err != nil {
 		t.Fatal(err)
 	}
 	r := waitDDNS(t, e, 1, "ok")
-	if r.Ipv4 != "203.0.113.7" || r.Ipv6 != "2001:db8::7" || r.UpdatedUnix == 0 || writes.Load() != 2 {
+	if r.ObservedIpv4 != "203.0.113.7" || r.ObservedIpv6 != "2001:db8::7" || writes.Load() != 0 {
 		t.Fatal("dual stack update failed")
 	}
 	for range 5 {
-		if err = e.Apply(proto.Clone(cfg).(*pb.ControlMessage)); err != nil {
+		if err := e.Apply(proto.Clone(cfg).(*pb.ControlMessage)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -173,11 +142,11 @@ func TestNodeDDNSLifecycleAndOfflineRestore(t *testing.T) {
 	fail6.Store(true)
 	ip4.Store("203.0.113.8")
 	cfg.Node.Ddns.Generation = 2
-	if err = e.Apply(cfg); err != nil {
+	if err := e.Apply(cfg); err != nil {
 		t.Fatal(err)
 	}
 	r = waitDDNS(t, e, 2, "partial")
-	if r.Ipv4 != "203.0.113.8" || r.Ipv6 != "" || r.Error == "" || strings.Contains(r.Error, "fixture-token") {
+	if r.ObservedIpv4 != "203.0.113.8" || r.ObservedIpv6 != "" || r.Error == "" || strings.Contains(r.Error, "fixture-token") {
 		t.Fatal("partial failure report invalid")
 	}
 	// A stale canceled worker cannot overwrite the next generation.
@@ -185,21 +154,11 @@ func TestNodeDDNSLifecycleAndOfflineRestore(t *testing.T) {
 	if e.ddnsStatus.Load().Generation != 2 {
 		t.Fatal("stale generation accepted")
 	}
-	saved, err := state.Config()
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.Close()
-	fail6.Store(false)
-	e2 := newEngine()
-	defer e2.Close()
-	if err = e2.Apply(saved); err != nil {
-		t.Fatal(err)
-	}
-	waitDDNS(t, e2, 2, "ok") // No controller connection required after restoring cached config.
+	saved := proto.Clone(cfg).(*pb.ControlMessage)
+	e2 := e
 	saved.Node.Ddns.Enabled = false
 	saved.Node.Ddns.Generation = 3
-	if err = e2.Apply(saved); err != nil {
+	if err := e2.Apply(saved); err != nil {
 		t.Fatal(err)
 	}
 	waitDDNS(t, e2, 3, "disabled")
@@ -219,22 +178,14 @@ func TestClosingNodeCancelsInFlightDDNS(t *testing.T) {
 	canceled := make(chan struct{})
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(entered); <-r.Context().Done(); close(canceled) }))
 	defer s.Close()
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	e, err := NewEngine(state, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := NewEngine(0)
 	defer e.Close()
 	e.ddnsClient = func() *ddns.Client {
 		return &ddns.Client{APIBase: s.URL, API: s.Client(), IPv4: s.Client(), IPv6: s.Client()}
 	}
 	cfg := &pb.ControlMessage{Node: defaultNodeConfig()}
 	cfg.Node.Ddns = &pb.DDNSConfig{Enabled: true, Generation: 1, Provider: "cloudflare", RecordName: "node.example.com", Token: "fixture-token", Ipv4: true, IntervalSeconds: 60, Ttl: 300, Ipv4Url: s.URL, Ipv6Url: s.URL}
-	if err = e.Apply(cfg); err != nil {
+	if err := e.Apply(cfg); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -287,22 +238,14 @@ func TestDDNSRetryDoesNotPublishTransientAddressFailure(t *testing.T) {
 		fmt.Fprint(w, `{"success":true,"result":[]}`)
 	}))
 	defer server.Close()
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	engine, err := NewEngine(state, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	engine := NewEngine(0)
 	defer engine.Close()
 	engine.ddnsClient = func() *ddns.Client {
 		return &ddns.Client{APIBase: server.URL, API: server.Client(), IPv4: server.Client()}
 	}
 	cfg := &pb.ControlMessage{Node: defaultNodeConfig()}
 	cfg.Node.Ddns = &pb.DDNSConfig{Enabled: true, Generation: 1, Provider: "cloudflare", RecordName: "node.example.com", Token: "fixture-token", ZoneId: strings.Repeat("a", 32), Ipv4: true, IntervalSeconds: 60, Ttl: 300, Ipv4Url: server.URL + "/ip4"}
-	if err = engine.Apply(cfg); err != nil {
+	if err := engine.Apply(cfg); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -317,7 +260,7 @@ func TestDDNSRetryDoesNotPublishTransientAddressFailure(t *testing.T) {
 		close(release)
 	}
 	status := waitDDNS(t, engine, 1, "ok")
-	if attempts.Load() != 3 || status.Ipv4 != "203.0.113.7" || status.Error != "" {
+	if attempts.Load() != 3 || status.ObservedIpv4 != "203.0.113.7" || status.Error != "" {
 		t.Fatal("retry did not recover", status)
 	}
 }

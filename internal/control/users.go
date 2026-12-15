@@ -18,6 +18,8 @@ type UserInput struct {
 func (s *Server) users(w http.ResponseWriter, r *http.Request) {
 	u := current(r)
 	rows, e := s.Pool.Query(r.Context(), `SELECT u.id,u.username,u.is_admin,u.account_enabled AS enabled,u.plan_id,u.plan_name,u.plan_enabled,u.plan_started_at,u.expires_at,u.next_reset_at,u.quota_epoch,u.subscription_managed,COALESCE((SELECT balance_cents FROM wallet_accounts WHERE user_id=u.id),0) AS balance_cents,u.speed_bps/125000 AS speed_mbps,u.quota_bytes,u.max_rules,u.max_connections,u.ip_limit,u.rule_speed_bps/125000 AS rule_speed_mbps,u.rule_ip_limit,u.rule_connection_limit,
+ COALESCE(u.enabled AND u.subscription_managed AND account.reset_index>0 AND account.billing_anchor_at IS NOT NULL
+ AND u.next_reset_at>now() AND (u.expires_at IS NULL OR u.expires_at>now()),false) AS can_adjust_reset,
  u.traffic_base_bytes+COALESCE((SELECT sum(charged_bytes) FROM current_grants WHERE user_id=u.id),0)::bigint AS traffic_bytes,
  u.traffic_base_bytes+COALESCE((SELECT sum(charged_bytes) FROM current_grants WHERE user_id=u.id),0)::bigint AS charged_bytes,
  u.actual_traffic_base_bytes+COALESCE((SELECT sum(traffic) FROM current_grants WHERE user_id=u.id),0)::bigint AS actual_traffic_bytes,
@@ -28,7 +30,7 @@ func (s *Server) users(w http.ResponseWriter, r *http.Request) {
  (SELECT referral_enabled FROM users WHERE id=u.id) AS referral_enabled,
  (SELECT referral_mode FROM users WHERE id=u.id) AS referral_mode,
  (SELECT referral_rate_bps FROM users WHERE id=u.id) AS referral_rate_bps
- FROM user_entitlements u WHERE $1 OR u.id=$2 ORDER BY u.id`, u.IsAdmin, u.ID)
+ FROM user_entitlements u JOIN users account ON account.id=u.id WHERE $1 OR u.id=$2 ORDER BY u.id`, u.IsAdmin, u.ID)
 	s.sendRows(w, rows, e)
 }
 func (s *Server) saveUser(w http.ResponseWriter, r *http.Request) {
@@ -147,7 +149,9 @@ func (s *Server) saveUser(w http.ResponseWriter, r *http.Request) {
 	if id == 0 {
 		e = tx.QueryRow(ctx, "INSERT INTO users(username,password_hash,enabled,plan_id) VALUES($1,$2,$3,NULLIF($4,0)) RETURNING id", v.Username, hash, v.Enabled, v.PlanID).Scan(&id)
 	} else {
-		_, e = tx.Exec(ctx, `UPDATE users SET username=$2,password_hash=CASE WHEN $3='' THEN password_hash ELSE $3 END,enabled=$4,plan_id=NULLIF($5,0),plan_started_at=CASE WHEN COALESCE(plan_id,0)<>$5 THEN now() ELSE plan_started_at END,subscription_managed=CASE WHEN COALESCE(plan_id,0)<>$5 THEN false ELSE subscription_managed END,subscription_expires_at=CASE WHEN COALESCE(plan_id,0)<>$5 THEN NULL ELSE subscription_expires_at END,next_reset_at=CASE WHEN COALESCE(plan_id,0)<>$5 THEN NULL ELSE next_reset_at END WHERE id=$1`, id, v.Username, hash, v.Enabled, v.PlanID)
+		_, e = tx.Exec(ctx, `UPDATE users SET username=$2,password_hash=CASE WHEN $3='' THEN password_hash ELSE $3 END,enabled=$4,plan_id=NULLIF($5,0),plan_started_at=CASE WHEN COALESCE(plan_id,0)<>$5 THEN now() ELSE plan_started_at END,subscription_managed=CASE WHEN COALESCE(plan_id,0)<>$5 THEN false ELSE subscription_managed END,subscription_expires_at=CASE WHEN COALESCE(plan_id,0)<>$5 THEN NULL ELSE subscription_expires_at END,next_reset_at=CASE WHEN COALESCE(plan_id,0)<>$5 THEN NULL ELSE next_reset_at END,
+ billing_anchor_at=CASE WHEN COALESCE(plan_id,0)<>$5 THEN NULL ELSE billing_anchor_at END,
+ reset_index=CASE WHEN COALESCE(plan_id,0)<>$5 THEN 0 ELSE reset_index END WHERE id=$1`, id, v.Username, hash, v.Enabled, v.PlanID)
 		if e == nil && (hash != "" || !v.Enabled) {
 			_, e = tx.Exec(ctx, "DELETE FROM sessions WHERE user_id=$1", id)
 		}

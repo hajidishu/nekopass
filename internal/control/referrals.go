@@ -74,7 +74,7 @@ func creditReferral(ctx context.Context, tx pgx.Tx, buyer, source int64, price i
 	var individual *bool
 	var mode string
 	var rate *int
-	if err = tx.QueryRow(ctx, "SELECT enabled,referral_enabled,referral_mode,referral_rate_bps FROM users WHERE id=$1 FOR UPDATE", *inviter).Scan(&enabled, &individual, &mode, &rate); err != nil {
+	if err = tx.QueryRow(ctx, "SELECT enabled,referral_enabled,referral_mode,referral_rate_bps FROM users WHERE id=$1 FOR KEY SHARE", *inviter).Scan(&enabled, &individual, &mode, &rate); err != nil {
 		return err
 	}
 	if !enabled || individual != nil && !*individual {

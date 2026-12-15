@@ -12,21 +12,13 @@ import (
 
 func TestUpdateGenerationSurvivesRestartWithoutReplay(t *testing.T) {
 	dir := t.TempDir()
-	state, err := OpenState(filepath.Join(dir, "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	e, err := NewEngine(state, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := NewEngine(0)
 	defer e.Close()
-	if err = e.SetUpdateDirectory(dir); err != nil {
+	if err := e.SetUpdateDirectory(dir); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &pb.ControlMessage{Update: &pb.UpdateRequest{Generation: 1, Version: "v0.10.0"}}
-	if err = e.Apply(cfg); err != nil {
+	if err := e.Apply(cfg); err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(dir, "update-request.json")
@@ -41,18 +33,14 @@ func TestUpdateGenerationSurvivesRestartWithoutReplay(t *testing.T) {
 	if info, _ := os.Stat(file); runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatal("request permissions")
 	}
-	os.Remove(file)
 	e.Close()
-	restored, err := NewEngine(state, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restored := NewEngine(0)
 	defer restored.Close()
 	restored.SetUpdateDirectory(dir)
 	if err = restored.Apply(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = os.Stat(file); !os.IsNotExist(err) {
+	if after, err := os.ReadFile(file); err != nil || string(after) != string(data) {
 		t.Fatal("cached update replayed")
 	}
 	// Only a matching result generation is accepted; completed needs the actual binary version.

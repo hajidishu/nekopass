@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"net/netip"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -34,22 +33,14 @@ func TestRuleDiagnosticBlocksProtectedTargets(t *testing.T) {
 }
 
 func TestRuleDiagnosticRejectsPrivateDNSAnswer(t *testing.T) {
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	e, err := NewEngine(state, 16)
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := NewEngine(16)
 	defer e.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	rule := &pb.Rule{Id: 2, UserId: 1, Protocol: "tcp", Enabled: true, ListenHost: "127.0.0.1", Targets: []string{"localhost:443"}}
 	config := &pb.ControlMessage{Revision: 10, Node: &pb.NodeConfig{Enabled: true, SecurityConfigured: true, NodeId: 5, MaxConnections: 16},
 		Users: []*pb.UserPolicy{{Id: 1, Enabled: true, Issued: 1000}}, Rules: []*pb.Rule{rule}}
-	if err = e.Apply(config); err != nil {
+	if err := e.Apply(config); err != nil {
 		t.Fatal(err)
 	}
 	task := &pb.RuleDiagnosticTask{RuleId: 2, UserId: 1, Revision: 10, IngressNodeId: 5, Target: rule.Targets[0]}

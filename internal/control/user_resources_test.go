@@ -220,7 +220,7 @@ func TestPlanDefaultsAndSamePlanRenewalPreservePersonalSettings(t *testing.T) {
 	now := time.Now()
 	anchor := now.AddDate(0, -2, 0)
 	next := now.Add(-time.Minute)
-	if _, e := f.p.Exec(ctx, "UPDATE users SET traffic_base_bytes=100,subscription_expires_at=NULL,reset_anchor_at=$2,next_reset_at=$3,reset_index=1 WHERE id=$1", f.user, anchor, next); e != nil {
+	if _, e := f.p.Exec(ctx, "UPDATE users SET traffic_base_bytes=100,subscription_expires_at=NULL,billing_anchor_at=$2,next_reset_at=$3,reset_index=1 WHERE id=$1", f.user, anchor, next); e != nil {
 		t.Fatal(e)
 	}
 	if e := f.s.resetDueSubscriptions(ctx, now); e != nil {

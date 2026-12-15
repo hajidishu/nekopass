@@ -32,6 +32,14 @@ func (s *Server) RunRuleTrafficMaintenance(ctx context.Context) {
 		} else if retired {
 			slog.Info("legacy rule traffic storage reclaimed")
 		}
+		batch, cancel = context.WithTimeout(ctx, 5*time.Second)
+		_, err = s.Pool.Exec(batch, `DELETE FROM tunnel_handshake_claims WHERE (node_id,digest) IN (
+ SELECT node_id,digest FROM tunnel_handshake_claims WHERE expires_unix<=extract(epoch FROM now())
+ ORDER BY expires_unix LIMIT 10000 FOR UPDATE SKIP LOCKED)`)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("expired tunnel handshake claims", "error", err)
+		}
 
 		delay := time.Minute
 		if deleted == ruleTrafficPruneLimit {

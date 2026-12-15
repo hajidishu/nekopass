@@ -62,7 +62,7 @@ def main():
   wait(lambda:next(n for n in api('admin/nodes') if n['id']==nid)['online'] and not next(n for n in api('admin/nodes') if n['id']==nid)['sync_error'])
   time.sleep(2);transfer();wait(lambda:profile()['traffic_bytes']==262144)
   old_epoch=profile()['quota_epoch']
-  sql("UPDATE users SET reset_anchor_at=now()-interval '1 month',reset_index=1,next_reset_at=now()-interval '1 second',subscription_expires_at=now()+interval '90 days' WHERE id="+str(uid))
+  sql("UPDATE users SET billing_anchor_at=now()-interval '1 month',reset_index=1,next_reset_at=now()-interval '1 second',subscription_expires_at=now()+interval '90 days' WHERE id="+str(uid))
   wait(lambda:profile()['quota_epoch']==old_epoch+1 and profile()['traffic_bytes']==0)
   time.sleep(2);transfer();wait(lambda:profile()['traffic_bytes']==131072)
   print('PASS Agent restart retains period identity and automatic monthly reset starts fresh quota',flush=True)

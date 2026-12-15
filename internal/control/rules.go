@@ -358,6 +358,34 @@ func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]int64{"id": id})
 }
+
+func (s *Server) renameRule(w http.ResponseWriter, r *http.Request) {
+	id, ok := resourceID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name string `json:"name"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" || len([]rune(name)) > 128 {
+		fail(w, 400, "规则名称须为 1 至 128 个字符")
+		return
+	}
+	tag, err := s.Pool.Exec(r.Context(), "UPDATE rules SET name=$3 WHERE id=$1 AND user_id=$2", id, ruleActor(r).ID, name)
+	if err != nil {
+		s.dbError(w, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		fail(w, 404, "规则不存在")
+		return
+	}
+	writeJSON(w, 200, map[string]int64{"id": id})
+}
 func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 	u := ruleActor(r)
 	settings, e := s.readSettings(r.Context())

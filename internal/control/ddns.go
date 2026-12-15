@@ -67,10 +67,16 @@ func (s *Server) saveNodeDDNS(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cfg := ddns.DefaultConfig()
-	if !decode(w, r, &cfg) {
+	// Accept address flags from older clients without applying them.
+	in := struct {
+		ddns.Config
+		UseForIngress bool `json:"use_for_ingress"`
+		UseForEgress  bool `json:"use_for_egress"`
+	}{Config: ddns.DefaultConfig()}
+	if !decode(w, r, &in) {
 		return
 	}
+	cfg := in.Config
 	if err := cfg.Normalize(); err != nil {
 		fail(w, 400, err.Error())
 		return
@@ -108,7 +114,7 @@ func (s *Server) saveNodeDDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cfg.Enabled {
-		if _, err = tx.Exec(ctx, `UPDATE nodes SET public_address=CASE WHEN $2 THEN $4 ELSE public_address END,tunnel_public_host=CASE WHEN $3 THEN $4 ELSE tunnel_public_host END,config_revision=(SELECT value+1 FROM revision WHERE id=1) WHERE id=$1`, id, cfg.UseForIngress, cfg.UseForEgress, cfg.RecordName); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE nodes SET config_revision=(SELECT value+1 FROM revision WHERE id=1) WHERE id=$1`, id); err != nil {
 			s.dbError(w, err)
 			return
 		}
@@ -173,6 +179,10 @@ func appendDDNSControl(ctx context.Context, tx pgx.Tx, node int64, out *pb.Contr
 	// Older agents ignore unknown protobuf fields and would silently use the API.
 	compatible := cfg.IPSource != ddns.IPSourceInterface || version >= pb.DDNSInterfaceVersion
 	out.Node.Ddns = &pb.DDNSConfig{Enabled: cfg.Enabled && compatible, Generation: generation, Provider: cfg.Provider, RecordName: cfg.RecordName, ZoneId: cfg.ZoneID, Token: cfg.Token, Ipv4: cfg.IPv4, Ipv6: cfg.IPv6, IntervalSeconds: int32(cfg.IntervalSeconds), Ttl: int32(cfg.TTL), Ipv4Url: cfg.IPv4URL, Ipv6Url: cfg.IPv6URL, IpSource: cfg.IPSource, IgnorePrivateIps: cfg.IgnorePrivateIPs}
+	if version >= pb.IncrementalUsageVersion {
+		out.Node.Ddns.Token = ""
+		out.Node.Ddns.ZoneId = ""
+	}
 	return nil
 }
 

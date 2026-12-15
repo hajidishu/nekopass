@@ -14,8 +14,8 @@ import (
 // The advertised HTTPS endpoint can be a reverse proxy. With no local
 // certificate the backend stays h2c; HTTP selects a directly accessible h2c port.
 type agentListenPlan struct {
-	address, mode, endpoint string
-	credentials             credentials.TransportCredentials
+	address, mode string
+	credentials   credentials.TransportCredentials
 }
 
 type agentListener struct {
@@ -28,9 +28,6 @@ type agentListener struct {
 
 func (l *agentListener) prepare(v SystemSettings) (agentListenPlan, error) {
 	p := agentListenPlan{address: l.address, mode: "proxy", credentials: insecure.NewCredentials()}
-	if v.AgentHost != "" {
-		p.endpoint = controlInstallServer(v)
-	}
 	if v.AgentTransport == "plain" {
 		p.mode = "plain"
 		host, port, err := net.SplitHostPort(l.address)
@@ -165,11 +162,4 @@ func (s *Server) agentListenerStatus() any {
 	}
 	p := s.agentListener.current()
 	return map[string]string{"address": p.address, "mode": p.mode}
-}
-
-func (s *Server) controlEndpoint() string {
-	if s.agentListener == nil {
-		return ""
-	}
-	return s.agentListener.current().endpoint
 }

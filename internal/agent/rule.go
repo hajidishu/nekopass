@@ -150,7 +150,7 @@ func (r *ruleRuntime) dialRoute(ctx context.Context) (net.Conn, func(), string, 
 		}
 		if e == nil {
 			if r.policy.EgressGroupId == 0 {
-				c = &billedConn{Conn: c, rate: ruleRate(r.policy)}
+				c = &billedConn{Conn: c, rate: ruleRate(r.policy), billingRoute: r.policy.BillingRouteId}
 			}
 			return c, func() {
 				if releaseExit != nil {

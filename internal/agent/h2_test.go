@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -28,20 +27,13 @@ func h2Fixture(t testing.TB, target string) (*Engine, *h2Transport, *pb.ControlM
 	}
 	port := reservation.Addr().(*net.TCPAddr).Port
 	reservation.Close()
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := NewEngine(state, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { engine.Close(); state.Close() })
+	engine := NewEngine(100)
+	t.Cleanup(engine.Close)
 	secret := strings.Repeat("a", 64)
 	config := &pb.ControlMessage{Revision: 1, Node: &pb.NodeConfig{NodeId: 3, Enabled: true, TunnelExitEnabled: true, TunnelProtocol: "tls_h2", TunnelListenHost: "127.0.0.1", TunnelListenPort: int32(port), MaxConnections: 100,
 		Tls: &pb.TLSServerConfig{ServerName: "tunnel.example.test", Certificate: cert, PrivateKey: key, Path: "/api/stream", SiteTitle: "Welcome", StreamWindowMib: 16, ConnectionWindowMib: 64, MaxStreams: 256}},
 		TunnelLinks: []*pb.TunnelLink{{IngressNodeId: 2, Token: secret}}, EgressRules: []*pb.EgressRule{{RuleId: 11, IngressNodeId: 2, UserId: 5, QuotaEpoch: 3, ExpiresUnix: time.Now().Add(time.Hour).Unix(), Targets: []string{target}}}}
-	if err = engine.Apply(config); err != nil {
+	if err := engine.Apply(config); err != nil {
 		t.Fatal(err)
 	}
 	transport := newH2Transport()
@@ -101,7 +93,7 @@ func TestH2TLS13ForwardingAndPermissionIsolation(t *testing.T) {
 		t.Fatal("unauthorized target accepted")
 	}
 	config.EgressRules = nil
-	if err = engine.Apply(config); err != nil {
+	if err := engine.Apply(config); err != nil {
 		t.Fatal(err)
 	}
 	if conn, err := transport.Dial(ctx, ctx, rule, target.Addr().String()); err == nil {
@@ -195,7 +187,7 @@ func TestH2CertificateHotReloadAndHTTPChallengeScope(t *testing.T) {
 	config.Node.Tls.ChallengePort = int32(port)
 	config.Node.Tls.Challenges = []*pb.ACMEChallenge{{Domain: "tunnel.example.test", Token: "fixture-token", KeyAuthorization: "fixture-authorization", Revision: 2, ExpiresUnix: time.Now().Add(time.Minute).Unix()}}
 	config.Revision = 2
-	if err = engine.Apply(config); err != nil {
+	if err := engine.Apply(config); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = conn.Write([]byte("survives")); err != nil {
@@ -229,7 +221,7 @@ func TestH2CertificateHotReloadAndHTTPChallengeScope(t *testing.T) {
 		t.Fatal("HTTP challenge readiness not acknowledged")
 	}
 	config.Node.Tls.Challenges = nil
-	if err = engine.Apply(config); err != nil {
+	if err := engine.Apply(config); err != nil {
 		t.Fatal(err)
 	}
 }

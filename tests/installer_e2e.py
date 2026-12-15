@@ -31,7 +31,7 @@ def main():
  handler=functools.partial(Quiet,directory=str(ASSETS));server=http.server.ThreadingHTTPServer(('127.0.0.1',10443),handler)
  tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(CA,'/etc/nekopass/tls/server.key');server.socket=tls.wrap_socket(server.socket,server_side=True);threading.Thread(target=server.serve_forever,daemon=True).start()
  try:
-  cfg={**original,'panel_url':PANEL,'agent_host':'127.0.0.1','agent_port':19443,'agent_transport':'plain','installer_url':BASE+'/install-agent.sh','release_base_url':BASE+'/releases','agent_version':os.environ.get('NEKOPASS_INSTALL_VERSION','v0.11.0')}
+  cfg={**original,'panel_url':PANEL,'agent_host':'127.0.0.1','agent_port':19443,'agent_transport':'plain','installer_url':BASE+'/install-agent.sh','release_base_url':BASE+'/releases','agent_version':os.environ.get('NEKOPASS_INSTALL_VERSION','v0.20.6')}
   api('admin/settings',cfg,'PUT')
   created=api('admin/nodes',{'name':'installer-e2e-'+secrets.token_hex(4)},'POST');node=created['id']
   generated=api('admin/nodes/'+str(node)+'/install-command',{},'POST')
@@ -48,7 +48,7 @@ def main():
   info=lambda:next(n for n in api('admin/nodes') if n['id']==node)
   wait(lambda:info()['online'] and info()['applied_revision']>0)
   assert info()['token']==created['token']
-  assert STATE.exists() and (ROOT/'agent.env').stat().st_mode&0o777==0o600
+  assert not STATE.exists() and (ROOT/'agent.env').stat().st_mode&0o777==0o600
   original_env=(ROOT/'agent.env').read_bytes();old_binary=BIN.read_bytes()
   assert 'NEKOPASS_PANEL_URL=' not in original_env.decode()
   assert subprocess.check_output([str(BIN),'-version'],text=True).startswith('nekopass-agent '+cfg['agent_version']+' linux/amd64')
@@ -63,19 +63,19 @@ def main():
   assert '--upgrade' not in upgrade
   command('--server','http://127.0.0.1:19443','--token','a'*64,'--download-base',BASE+'/releases','--version',cfg['agent_version'],'--no-start')
   assert 'NEKOPASS_NODE_TOKEN='+'a'*64 in (ROOT/'agent.env').read_text()
-  assert list(STATE.parent.glob('state.db.before-reconfigure-*'))
+  assert not STATE.exists() and not list(STATE.parent.glob('state.db.before-reconfigure-*'))
   command(*upgrade)
   wait(lambda:info()['online'] and not info()['sync_error'])
   assert (ROOT/'agent.env').read_bytes()==original_env
   assert subprocess.check_output(['systemctl','show','nekopass-agent','-p','MainPID','--value'],text=True).strip()==primary_pid
-  print('PASS repeated installation preserves state, configuration overrides and rebuilt enrollment; primary Agent untouched',flush=True)
+  print('PASS repeated stateless installation, configuration overrides and rebuilt enrollment; primary Agent untouched',flush=True)
  finally:
   if node:
    n=next(n for n in api('admin/nodes') if n['id']==node)
    from plans_e2e import NODE_FIELDS
    cfg={k:n[k] for k in NODE_FIELDS};cfg['enabled']=False
    api('admin/nodes/'+str(node),cfg,'PUT')
-   if STATE.exists():wait(lambda:next(n for n in api('admin/nodes') if n['id']==node)['applied_revision']>=next(n for n in api('admin/nodes') if n['id']==node)['config_revision'])
+   if BIN.exists():wait(lambda:next(n for n in api('admin/nodes') if n['id']==node)['applied_revision']>=next(n for n in api('admin/nodes') if n['id']==node)['config_revision'])
   subprocess.run(['systemctl','disable','--now',SERVICE],capture_output=True)
   subprocess.run(['systemctl','disable','--now',SERVICE+'-update.path'],capture_output=True)
   subprocess.run(['systemctl','stop',SERVICE+'-update.service'],capture_output=True)

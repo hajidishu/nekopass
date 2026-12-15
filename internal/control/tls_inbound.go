@@ -247,16 +247,12 @@ func (s *Server) tlsInboundPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	tag, err := tx.Exec(r.Context(), "UPDATE nodes SET tls_inbound_only=$2 WHERE id=$1", id, in.TLSOnly)
-	if err != nil {
-		s.dbError(w, err)
-		return
-	}
-	if tag.RowsAffected() == 0 {
+	err = setTLSInboundPolicy(r.Context(), tx, id, in.TLSOnly)
+	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, 404, "节点不存在")
 		return
 	}
-	if err = touchTLSInboundNode(r.Context(), tx, id); err != nil {
+	if err != nil {
 		s.dbError(w, err)
 		return
 	}
@@ -266,6 +262,18 @@ func (s *Server) tlsInboundPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
+
+func setTLSInboundPolicy(ctx context.Context, tx pgx.Tx, node int64, tlsOnly bool) error {
+	var current bool
+	if err := tx.QueryRow(ctx, "SELECT tls_inbound_only FROM nodes WHERE id=$1 FOR UPDATE", node).Scan(&current); err != nil || current == tlsOnly {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE nodes SET tls_inbound_only=$2 WHERE id=$1", node, tlsOnly); err != nil {
+		return err
+	}
+	return touchTLSInboundNode(ctx, tx, node)
+}
+
 func (s *Server) tlsInboundChoices(w http.ResponseWriter, r *http.Request) {
 	u := ruleActor(r)
 	rows, err := s.Pool.Query(r.Context(), `SELECT t.id,t.node_id,t.port,t.config->>'name' name,t.config->'allowed_sni' allowed_sni FROM node_tls_inbounds t JOIN user_nodes un ON un.node_id=t.node_id AND un.user_id=$1 JOIN nodes n ON n.id=t.node_id WHERE n.ingress_enabled AND t.config->>'enabled'='true' ORDER BY t.id`, u.ID)

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Nekopass API
-  version: 0.20.5
+  version: 0.20.6
   description: HTTP backend; optional HTTPS termination at a trusted reverse proxy. Administrator-created accounts or optional email-verified registration. JSON requests, same-origin browser access. Byte counters combine both TCP directions once.
 servers:
   - url: /api/v1
@@ -838,6 +838,28 @@ paths:
       requestBody: {$ref: '#/components/requestBodies/User'}
       responses:
         '200': {description: Updated user ID}
+  /admin/users/{id}/traffic-reset:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+    put:
+      summary: Reschedule a recurring user's next traffic reset without changing paid time
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [next_reset_at, expected_resources_revision]
+              properties:
+                next_reset_at: {type: string, format: date-time, description: Future time before subscription expiry}
+                expected_resources_revision: {type: integer, format: int64, minimum: 0}
+      responses:
+        '200': {description: 'Saved next_reset_at and new resources_revision'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
   /admin/users/{id}/logout:
     parameters:
       - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
@@ -945,6 +967,23 @@ paths:
       summary: Delete owned rule and stop existing connections on next synchronization
       responses:
         '200': {description: Deleted}
+        '404': {$ref: '#/components/responses/Error'}
+  /rules/{id}/name:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    patch:
+      summary: Rename an owned rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 128}
+      responses:
+        '200': {description: Updated rule ID}
         '404': {$ref: '#/components/responses/Error'}
   /announcement:
     get:

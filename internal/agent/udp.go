@@ -12,6 +12,7 @@ import (
 	"time"
 
 	pb "github.com/nekopass/nekopass/internal/protocol"
+	"golang.org/x/time/rate"
 )
 
 const maxDatagram = 65535
@@ -22,8 +23,6 @@ const maxQueuedUDPBytes = 32 << 20
 const minQueuedUDPItemBytes = 64
 
 func udpQueueCharge(n int) int64 { return int64(max(n, minQueuedUDPItemBytes)) }
-
-var errUDPRate = errors.New("UDP packet rate limited")
 
 func networkIncludes(protocol, network string) bool {
 	if protocol == "" {
@@ -49,52 +48,6 @@ type udpAssociation struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	last     atomic.Int64
-}
-
-func (a *Account) takeDatagram(n int) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if n < 0 || n > maxDatagram || !a.validLocked() {
-		return ErrQuota
-	}
-	a.wanted = time.Now()
-	if !a.policy.QuotaUnlimited && a.credit+(a.disk.Issued-a.disk.Spent-a.disk.Released) < int64(max(1, n)) {
-		return ErrQuota
-	}
-	if a.limiter.Burst() < n {
-		a.limiter.SetBurst(n)
-	}
-	if !a.limiter.AllowN(time.Now(), n) {
-		return errUDPRate
-	}
-	if a.policy.QuotaUnlimited {
-		if a.unlimitedCredit < int64(n) {
-			block := min(int64(ReservationBlock), int64(^uint64(0)>>1)-a.disk.Spent-a.disk.UnlimitedSpent)
-			if block < int64(n)-a.unlimitedCredit {
-				return ErrQuota
-			}
-			a.disk.UnlimitedSpent += block
-			if err := a.persist(); err != nil {
-				return err
-			}
-			a.unlimitedCredit += block
-		}
-		a.unlimitedCredit -= int64(n)
-		return nil
-	}
-	if a.credit < int64(n) {
-		block := min(int64(ReservationBlock), a.disk.Issued-a.disk.Spent-a.disk.Released)
-		if block < int64(n)-a.credit {
-			return ErrQuota
-		}
-		a.disk.Spent += block
-		if err := a.persist(); err != nil {
-			return err
-		}
-		a.credit += block
-	}
-	a.credit -= int64(n)
-	return nil
 }
 
 func (e *Engine) configureUDP(c *pb.ControlMessage) []string {
@@ -135,18 +88,13 @@ func (e *Engine) configureUDP(c *pb.ControlMessage) []string {
 		l.runtime.egress = e.egress
 		l.runtime.h2 = e.h2
 		e.udpListeners[id] = l
-		counter := e.counters[id]
-		if counter == nil {
-			counter = &atomic.Int64{}
-			e.counters[id] = counter
-		}
 		e.wg.Add(1)
-		go e.readUDP(l, e.users[r.UserId], counter)
+		go e.readUDP(l, e.users[r.UserId])
 	}
 	return failures
 }
 
-func (e *Engine) readUDP(l *udpListener, a *Account, count *atomic.Int64) {
+func (e *Engine) readUDP(l *udpListener, a *Account) {
 	defer e.wg.Done()
 	defer func() {
 		l.mu.Lock()
@@ -206,7 +154,7 @@ func (e *Engine) readUDP(l *udpListener, a *Account, count *atomic.Int64) {
 			session.last.Store(time.Now().UnixNano())
 			l.sessions[source] = session
 			e.wg.Add(1)
-			go e.runUDP(session, a, count)
+			go e.runUDP(session, a)
 		}
 		if session != nil {
 			charge := udpQueueCharge(n)
@@ -245,7 +193,7 @@ func (r *ruleRuntime) dialDatagram(ctx context.Context, queued *atomic.Int64) (n
 		cancel()
 		if err == nil {
 			if r.policy.EgressGroupId == 0 {
-				conn = &billedConn{Conn: conn, rate: ruleRate(r.policy)}
+				conn = &billedConn{Conn: conn, rate: ruleRate(r.policy), billingRoute: r.policy.BillingRouteId}
 			}
 			return conn, func() {
 				if releaseExit != nil {
@@ -259,7 +207,7 @@ func (r *ruleRuntime) dialDatagram(ctx context.Context, queued *atomic.Int64) (n
 	return nil, nil, errors.New("UDP target unavailable")
 }
 
-func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
+func (e *Engine) runUDP(s *udpAssociation, a *Account) {
 	l := s.listener
 	defer e.wg.Done()
 	defer func() {
@@ -287,7 +235,7 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 	}
 	defer release()
 	s.rate = connectionRate(target, l.rule)
-	defer a.beginMeter(s.rate)()
+	route := connectionBillingRoute(target, l.rule)
 	defer target.Close()
 	stop := context.AfterFunc(s.ctx, func() { target.Close() })
 	defer stop()
@@ -305,16 +253,16 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 			if err != nil {
 				return
 			}
-			reservation, ok := e.reserveUDPPacket(s, a, n)
+			ok := e.allowUDPPacket(s, a, n)
 			if !ok {
 				continue
 			}
 			written, err := l.conn.WriteToUDPAddrPort(buf[:n], s.source)
-			reservation.finish(written)
+			e.usage.add(route, written)
+
 			if err != nil {
 				return
 			}
-			count.Add(int64(written))
 			s.last.Store(time.Now().UnixNano())
 		}
 	}()
@@ -331,37 +279,39 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 			}
 		case p := <-s.queue:
 			e.udpQueued.Add(-udpQueueCharge(len(p)))
-			reservation, ok := e.reserveUDPPacket(s, a, len(p))
+			ok := e.allowUDPPacket(s, a, len(p))
 			if !ok {
 				continue
 			}
 			_ = target.SetWriteDeadline(time.Now().Add(time.Second))
 			written, err := target.Write(p)
-			reservation.finish(written)
+			e.usage.add(route, written)
+
 			_ = target.SetWriteDeadline(time.Time{})
 			if err != nil || written != len(p) {
 				return
 			}
-			count.Add(int64(written))
 		}
 	}
 }
 
-func (e *Engine) reserveUDPPacket(s *udpAssociation, a *Account, n int) (*trafficReservation, bool) {
-	if s.ctx.Err() != nil || !a.valid() {
-		return nil, false
+func (e *Engine) allowUDPPacket(s *udpAssociation, a *Account, n int) bool {
+	if s.ctx.Err() != nil {
+		return false
 	}
-	if limiter := s.listener.runtime.limiter; limiter != nil {
-		if limiter.Burst() < n {
-			limiter.SetBurst(n)
-		}
-		if !limiter.AllowN(time.Now(), n) {
-			return nil, false
-		}
-	}
-	reservation, err := a.reserveUDP(n, s.rate)
-	if err != nil && !errors.Is(err, errUDPRate) {
+	if !a.billingAllowed(s.rate) {
 		s.cancel()
+		return false
 	}
-	return reservation, err == nil
+	for _, limiter := range []*rate.Limiter{s.listener.runtime.limiter, a.limiter} {
+		if limiter != nil {
+			if limiter.Burst() < n {
+				limiter.SetBurst(n)
+			}
+			if !limiter.AllowN(time.Now(), n) {
+				return false
+			}
+		}
+	}
+	return true
 }

@@ -25,7 +25,8 @@ func main() {
 }
 func run() error {
 	server := flag.String("server", os.Getenv("NEKOPASS_SERVER"), "control endpoint: https://host:port (verified TLS) or http://host:port (h2c)")
-	statePath := flag.String("state", "/var/lib/nekopass-agent/state.db", "durable state; never delete or clone between nodes")
+	runtimeDir := flag.String("runtime-dir", "", "directory used by the local updater")
+	statePath := flag.String("state", "/var/lib/nekopass-agent/state.db", "legacy command-line option for locating the updater")
 	showVersion := flag.Bool("version", false, "show build version")
 	flag.Parse()
 	if version != "dev" {
@@ -35,22 +36,14 @@ func run() error {
 		fmt.Printf("nekopass-agent %s %s/%s\n", release.Version, runtime.GOOS, runtime.GOARCH)
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(*statePath), 0700); err != nil {
-		return err
+	if *runtimeDir == "" {
+		*runtimeDir = filepath.Dir(*statePath)
 	}
-	state, err := agent.OpenState(*statePath)
-	if err != nil {
-		return err
-	}
-	defer state.Close()
-	engine, err := agent.NewEngine(state, 0)
-	if err != nil {
-		return err
-	}
+	engine := agent.NewEngine(0)
 	defer engine.Close()
 	// The privileged updater is installed separately; Agent retains its normal user.
-	if _, err := os.Stat("/etc/systemd/system/" + filepath.Base(filepath.Dir(*statePath)) + "-update.path"); err == nil {
-		if err = engine.SetUpdateDirectory(filepath.Dir(*statePath)); err != nil {
+	if _, err := os.Stat("/etc/systemd/system/" + filepath.Base(*runtimeDir) + "-update.path"); err == nil {
+		if err := engine.SetUpdateDirectory(*runtimeDir); err != nil {
 			return err
 		}
 	}

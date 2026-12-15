@@ -21,6 +21,7 @@ const server=http.createServer((req,res)=>{
    if(endpoint.endsWith('/me'))return route.fulfill({json:{id:1,username:'fixture',is_admin:true}});
    if(endpoint==='/api/v1/admin/nodes')return route.fulfill({json:[saved]});
    if(endpoint==='/api/v1/admin/node-groups')return route.fulfill({json:[]});
+   if(endpoint==='/api/v1/admin/nodes/6/tls-inbounds')return route.fulfill({json:{tls_only:!!saved.tls_inbound_only,inbounds:[],default_rules:[]}});
    return route.fulfill({json:{site_name:'Nekopass'}});
   });
   await page.goto('http://127.0.0.1:'+server.address().port+'/admin/nodes');
@@ -42,6 +43,29 @@ const server=http.createServer((req,res)=>{
   }
   async function openSecurity(){await parent.getByRole('button',{name:'安全性设置',exact:true}).click();return page.getByRole('dialog',{name:'安全性设置',exact:true})}
   async function closeSecurity(dialog,cancel=false){await dialog.getByRole('button',{name:cancel?'取消':'确定',exact:true}).click();await dialog.waitFor({state:'hidden'})}
+  async function openTLSInbounds(){
+   await parent.getByRole('button',{name:'编辑 TLS 入站',exact:true}).click();
+   const dialog=page.getByRole('dialog',{name:'TLS 入站',exact:true});
+   const label=dialog.getByText('此节点的 TCP 规则仅允许 TLS 入站',{exact:true});
+   await label.waitFor();
+   return {dialog,label,only:dialog.getByRole('checkbox',{name:'此节点的 TCP 规则仅允许 TLS 入站'})};
+  }
+  async function closeDialog(dialog){await dialog.getByRole('button',{name:'关闭',exact:true}).last().click();await dialog.waitFor({state:'hidden'})}
+  let tlsInbounds=await openTLSInbounds();
+  assert.equal(await tlsInbounds.only.isChecked(),false);
+  await tlsInbounds.label.click();
+  await closeDialog(tlsInbounds.dialog);
+  await closeDialog(parent);
+  assert.equal(writes.length,0,'cancelling node edit must discard the TLS-only policy draft');
+  await page.getByRole('row').filter({hasText:'配置测试节点'}).getByRole('button',{name:'编辑',exact:true}).click();
+  tlsInbounds=await openTLSInbounds();
+  assert.equal(await tlsInbounds.only.isChecked(),false);
+  await tlsInbounds.label.click();
+  await closeDialog(tlsInbounds.dialog);
+  tlsInbounds=await openTLSInbounds();
+  assert.equal(await tlsInbounds.only.isChecked(),true,'reopening the child dialog must preserve the draft');
+  await closeDialog(tlsInbounds.dialog);
+  assert.equal(writes.length,0,'checking TLS-only must not send an update by itself');
   for(const label of ['入口配置','出口配置','出口监听地址','出口监听端口'])assert.equal(await parent.getByText(label,{exact:true}).isVisible(),true,label);
   assert.equal(await parent.getByText('安全性',{exact:true}).count(),0);
   assert.equal(await parent.getByRole('button',{name:'安全性设置',exact:true}).locator('..').getByRole('button',{name:'编辑传输协议',exact:true}).count(),1);
@@ -116,7 +140,7 @@ const server=http.createServer((req,res)=>{
   assert.equal(writes.length,1);assert.equal(writes[0].endpoint,'/api/v1/admin/nodes/6');
   const body=writes[0].body;assert.equal(body.name,'已编辑但未保存');assert.equal(body.ingress_enabled,false);assert.equal(body.tunnel_exit_enabled,false);assert.equal(body.tunnel_security,'tls');assert.equal(body.tunnel_transport,'h2');
   assert.equal(body.client_tcp_brutal_enabled,true);assert.equal(body.bandwidth_up_mbps,200);assert.equal(body.bandwidth_down_mbps,1000);assert.equal(body.brutal_enabled,true);
-  assert.equal(body.deny_udp_ingress_creation,true);
+  assert.equal(body.deny_udp_ingress_creation,true);assert.equal(body.tls_inbound_only,true);
   assert.equal(body.ingress_multiplier,'0');assert.equal(body.egress_multiplier,'1.2345');
   assert.equal(body.tls.client_sni,'final.example.test');assert.equal(body.tls.path,'/custom/stream');assert.equal(body.tls.host,'stream.example.test');assert.equal(body.tls.pool_size,3);assert.equal(body.tls.public_port,32443);assert.equal(body.tls.dns_credentials.api_token,'fixture');assert.equal(body.tls.fallback_url,'https://fallback.example.test');assert.equal(body.tls.padding_enabled,true);assert.deepEqual(body.mux,{enabled:true,max_connections:3,max_streams:48,idle_timeout_seconds:60});assert.deepEqual(body.tls.padding_scheme,policy.split('\n'));
   await parent.getByRole('button',{name:'关闭',exact:true}).click();

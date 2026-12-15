@@ -23,8 +23,6 @@ type Config struct {
 	IPv6URL          string `json:"ipv6_url"`
 	IPSource         string `json:"ip_source"`
 	IgnorePrivateIPs bool   `json:"ignore_private_ips"`
-	UseForIngress    bool   `json:"use_for_ingress"`
-	UseForEgress     bool   `json:"use_for_egress"`
 }
 
 const (
@@ -33,7 +31,7 @@ const (
 )
 
 func DefaultConfig() Config {
-	return Config{Provider: "cloudflare", IPv4: true, IntervalSeconds: 300, TTL: 300, IPv4URL: "https://api.ipify.org", IPv6URL: "https://api6.ipify.org", IPSource: IPSourceAPI, IgnorePrivateIPs: true, UseForIngress: true, UseForEgress: true}
+	return Config{Provider: "cloudflare", IPv4: true, IntervalSeconds: 300, TTL: 300, IPv4URL: "https://api.ipify.org", IPv6URL: "https://api6.ipify.org", IPSource: IPSourceAPI, IgnorePrivateIPs: true}
 }
 
 var zoneID = regexp.MustCompile(`^[a-fA-F0-9]{32}$`)
@@ -43,32 +41,17 @@ func (c *Config) Normalize() error {
 	c.ZoneID = strings.TrimSpace(c.ZoneID)
 	c.Token = strings.TrimSpace(c.Token)
 	d := DefaultConfig()
-	if c.IPSource == "" {
-		c.IPSource = d.IPSource
-	}
-	if c.IPSource != IPSourceAPI && c.IPSource != IPSourceInterface {
-		return errors.New("IP 获取方式无效")
-	}
 	if c.Provider == "" {
 		c.Provider = d.Provider
-	}
-	if c.IntervalSeconds == 0 {
-		c.IntervalSeconds = d.IntervalSeconds
 	}
 	if c.TTL == 0 {
 		c.TTL = d.TTL
 	}
-	if c.IPv4URL == "" {
-		c.IPv4URL = d.IPv4URL
-	}
-	if c.IPv6URL == "" {
-		c.IPv6URL = d.IPv6URL
-	}
 	if c.Provider != "cloudflare" {
 		return errors.New("目前支持 Cloudflare")
 	}
-	if c.IntervalSeconds < 60 || c.IntervalSeconds > 86400 {
-		return errors.New("检查间隔须为 60–86400 秒")
+	if err := c.NormalizeDiscovery(); err != nil {
+		return err
 	}
 	if c.TTL != 1 && (c.TTL < 60 || c.TTL > 86400) {
 		return errors.New("TTL 须为 1（自动）或 60–86400 秒")
@@ -82,6 +65,32 @@ func (c *Config) Normalize() error {
 	if c.RecordName != "" && !ValidDomain(c.RecordName) {
 		return errors.New("DDNS 须填写完整域名，不含协议、端口或通配符")
 	}
+	if c.Enabled && (c.RecordName == "" || c.Token == "" || !c.IPv4 && !c.IPv6) {
+		return errors.New("启用 DDNS 需要域名、Token，并至少选择一个 IP 类型")
+	}
+	return nil
+}
+
+func (c *Config) NormalizeDiscovery() error {
+	d := DefaultConfig()
+	if c.IPSource == "" {
+		c.IPSource = d.IPSource
+	}
+	if c.IPSource != IPSourceAPI && c.IPSource != IPSourceInterface {
+		return errors.New("IP 获取方式无效")
+	}
+	if c.IntervalSeconds == 0 {
+		c.IntervalSeconds = d.IntervalSeconds
+	}
+	if c.IntervalSeconds < 60 || c.IntervalSeconds > 86400 {
+		return errors.New("检查间隔须为 60–86400 秒")
+	}
+	if c.IPv4URL == "" {
+		c.IPv4URL = d.IPv4URL
+	}
+	if c.IPv6URL == "" {
+		c.IPv6URL = d.IPv6URL
+	}
 	if c.IPSource == IPSourceAPI {
 		for _, source := range []string{c.IPv4URL, c.IPv6URL} {
 			u, err := url.Parse(source)
@@ -89,9 +98,6 @@ func (c *Config) Normalize() error {
 				return errors.New("IP 获取地址须为 HTTPS URL")
 			}
 		}
-	}
-	if c.Enabled && (c.RecordName == "" || c.Token == "" || !c.IPv4 && !c.IPv6) {
-		return errors.New("启用 DDNS 需要域名、Token，并至少选择一个 IP 类型")
 	}
 	return nil
 }

@@ -61,7 +61,8 @@ def main():
             result = subprocess.run([*args, '--upgrade'], capture_output=True, text=True, timeout=180, env={**os.environ,'CURL_CA_BUNDLE':CA})
             assert result.returncode == 0, result.stdout + result.stderr
             assert (CONFIG_DIR / 'agent.env').read_bytes() == original_env
-            assert (STATE_DIR / 'state.db').exists()
+            assert '-runtime-dir ' + str(STATE_DIR) in UNIT.read_text()
+            assert not (STATE_DIR / 'state.db').exists()
             assert 'NEKOPASS_CA=' not in (CONFIG_DIR/'agent.env').read_text()
             assert 'NEKOPASS_PANEL_URL=' not in (CONFIG_DIR/'agent.env').read_text()
             assert subprocess.check_output(['systemctl', 'is-enabled', SERVICE], text=True).strip() == 'enabled'
@@ -71,9 +72,9 @@ def main():
             assert subprocess.check_output(['systemctl', 'show', 'nekopass.service', '-p', 'MainPID', '--value']) == before
             assert not list(STATE_DIR.glob('state.db.before-reconfigure-*'))
             subprocess.run(['systemctl', 'stop', SERVICE], check=True)
-            original_state = (STATE_DIR/'state.db').read_bytes()
-            # New credentials/controller must not reuse old cached policies.
-            # Archive the old database and create fresh recoverable state.
+            # A stateless Agent leaves a legacy database untouched on reconfiguration.
+            original_state = b'legacy state fixture'
+            (STATE_DIR/'state.db').write_bytes(original_state)
             modified = [*args, '--server', 'http://127.0.0.1:2', '--token', 'fixture-replacement-node-key']
             result = subprocess.run(modified, capture_output=True, text=True, timeout=180, env={**os.environ,'CURL_CA_BUNDLE':CA})
             assert result.returncode == 0, result.stdout + result.stderr
@@ -81,11 +82,9 @@ def main():
             assert 'NEKOPASS_SERVER=http://127.0.0.1:2' in updated
             assert 'NEKOPASS_NODE_TOKEN=fixture-replacement-node-key' in updated
             assert 'NEKOPASS_PANEL_URL=' not in updated and 'NEKOPASS_CA=' not in updated
-            assert (STATE_DIR/'state.db').exists()
-            backups = list(STATE_DIR.glob('state.db.before-reconfigure-*'))
-            assert len(backups) == 1 and backups[0].read_bytes() == original_state
-            assert (STATE_DIR/'state.db').read_bytes() != original_state
-            print('PASS automatic fresh/reinstall, legacy upgrade compatibility, config overwrite, archived old state and native service startup')
+            assert (STATE_DIR/'state.db').read_bytes() == original_state
+            assert not list(STATE_DIR.glob('state.db.before-reconfigure-*'))
+            print('PASS automatic fresh/reinstall, legacy upgrade compatibility, config overwrite, preserved legacy state and native service startup')
         finally:
             server.shutdown()
             server.server_close()

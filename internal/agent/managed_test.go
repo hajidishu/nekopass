@@ -4,7 +4,6 @@ import (
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"io"
 	"net"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -30,15 +29,7 @@ func TestOneWayTrafficIsNotIdle(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}()
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	engine, err := NewEngine(state, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	engine := NewEngine(0)
 	defer engine.Close()
 	cfg := &pb.ControlMessage{Node: defaultNodeConfig(), Users: []*pb.UserPolicy{{Id: 1, Enabled: true, Issued: 1 << 20, SpeedBps: 1 << 30, MaxConnections: 10}}, Rules: []*pb.Rule{{Id: 1, UserId: 1, Enabled: true, ListenHost: "127.0.0.1", TargetHost: "127.0.0.1", TargetPort: int32(target.Addr().(*net.TCPAddr).Port)}}}
 	cfg.Node.IdleTimeoutSeconds = 1
@@ -63,13 +54,13 @@ func TestOneWayTrafficIsNotIdle(t *testing.T) {
 	if len(engine.listeners) != 0 {
 		t.Fatal("disabled node still listening")
 	}
-	saved, err := state.Config()
-	if err != nil || saved.Node.Enabled || saved.Node.IdleTimeoutSeconds != 1 {
-		t.Fatal("central configuration not persisted")
+	saved := engine.node.Load()
+	if saved.Enabled || saved.IdleTimeoutSeconds != 1 {
+		t.Fatal("central configuration not applied")
 	}
 }
 func TestUserIPBudgetShared(t *testing.T) {
-	_, a := testAccount(t, 1<<20, 1<<20)
+	a := testAccount(1 << 20)
 	a.policy.IpLimit = 1
 	if !a.addIP("192.0.2.1") || !a.addIP("192.0.2.1") || a.addIP("192.0.2.2") {
 		t.Fatal("user IP cap not shared")

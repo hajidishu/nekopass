@@ -22,7 +22,7 @@ Nekopass 服务管理（Linux / systemd）
   sudo nekopassctl panel edit-service      编辑 systemd 服务覆盖配置
   sudo nekopassctl panel reset-password    重新生成管理员密码，并注销旧会话
   sudo nekopassctl agent check-update      检查 GitHub 最新版本（panel 也可用）
-  sudo nekopassctl agent update            更新并重启服务，保留配置和状态
+  sudo nekopassctl agent update            更新并重启服务，保留连接配置
 
 也支持指定独立节点服务：nekopassctl nekopass-agent-test status
 这里的启动/停止/重启只作用于服务，不会重启或关闭服务器。

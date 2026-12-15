@@ -212,7 +212,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "密码无效")
 		return
 	}
-	tx, err := s.ruleTx(r.Context())
+	tx, err := s.Pool.Begin(r.Context())
 	if err != nil {
 		s.dbError(w, err)
 		return

@@ -222,7 +222,7 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request, pay bool) {
 	}
 	ctx := r.Context()
 	uid := current(r).ID
-	tx, e := s.ruleTx(ctx)
+	tx, e := s.Pool.Begin(ctx)
 	if e != nil {
 		s.dbError(w, e)
 		return
@@ -257,7 +257,7 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request, pay bool) {
 			return
 		}
 	}
-	reset, e := resetDueSubscription(ctx, tx, uid, &sub, now)
+	_, e = resetDueSubscription(ctx, tx, uid, &sub, now)
 	if e != nil {
 		s.dbError(w, e)
 		return
@@ -315,11 +315,7 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request, pay bool) {
 	}
 	quote := map[string]any{"plan_id": p.ID, "plan_name": p.Name, "cycle": in.Cycle, "amount_cents": price, "balance_cents": balance, "expires_at": expires, "next_reset_at": next, "epoch": sub.Epoch, "kind": kind, "replaces_plan": sub.PlanID != 0 && !same, "resets_traffic": true, "quoted_at": now}
 	if !pay {
-		if reset {
-			e = finishRules(ctx, tx)
-		} else {
-			e = tx.Commit(ctx)
-		}
+		e = tx.Commit(ctx)
 		if e != nil {
 			s.dbError(w, e)
 			return
@@ -340,7 +336,7 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request, pay bool) {
 		s.dbError(w, e)
 		return
 	}
-	if e = finishRules(ctx, tx); e != nil {
+	if e = tx.Commit(ctx); e != nil {
 		s.dbError(w, e)
 		return
 	}
@@ -373,11 +369,13 @@ func completePurchase(ctx context.Context, tx pgx.Tx, uid int64, p salePlan, sub
 	if _, e = tx.Exec(ctx, `INSERT INTO wallet_entries(user_id,order_id,amount_cents,balance_after_cents,kind,note) VALUES($1,$2,$3,$4,'purchase',$5)`, uid, oid, -price, balance, p.Name+" · "+billingNames[cycle]); e != nil {
 		return 0, balance, e
 	}
+	var billingAnchor *time.Time
 	index := 0
-	if next != nil {
+	if cycle != "onetime" {
+		billingAnchor = &now
 		index = 1
 	}
-	if _, e = tx.Exec(ctx, `UPDATE users SET plan_id=$2,plan_started_at=$3,subscription_managed=true,subscription_expires_at=$4,next_reset_at=$5,reset_anchor_at=$3,reset_index=$6,quota_epoch=quota_epoch+1,traffic_base_bytes=0,actual_traffic_base_bytes=0,resources_revision=resources_revision+1 WHERE id=$1`, uid, p.ID, now, expires, next, index); e != nil {
+	if _, e = tx.Exec(ctx, `UPDATE users SET plan_id=$2,plan_started_at=$3,subscription_managed=true,subscription_expires_at=$4,next_reset_at=$5,billing_anchor_at=$6,reset_index=$7,quota_epoch=quota_epoch+1,traffic_base_bytes=0,actual_traffic_base_bytes=0,resources_revision=resources_revision+1 WHERE id=$1`, uid, p.ID, now, expires, next, billingAnchor, index); e != nil {
 		return 0, balance, e
 	}
 	if e = creditReferral(ctx, tx, uid, oid, price, p.Name); e != nil {

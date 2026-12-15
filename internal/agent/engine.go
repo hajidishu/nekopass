@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nekopass/nekopass/internal/ddns"
+	"github.com/nekopass/nekopass/internal/handshakereplay"
 	"github.com/nekopass/nekopass/internal/iprecovery"
 	"github.com/nekopass/nekopass/internal/networkpolicy"
 	pb "github.com/nekopass/nekopass/internal/protocol"
@@ -45,9 +45,9 @@ type Engine struct {
 	clientTCPBrutal  *clientTCPBrutal
 	brutalBudget     *brutal.Budget
 	mu               sync.Mutex
-	state            *State
+	usage            usageQueue
+	replay           handshakereplay.Store
 	users            map[int64]*Account
-	retired          map[string]*Account
 	listeners        map[int64]*listener
 	tlsInbounds      map[int64]*tlsInboundListener
 	udpListeners     map[int64]*udpListener
@@ -56,7 +56,6 @@ type Engine struct {
 	udpNonces        map[string]time.Time
 	nativeUDP        *nativeUDPListener
 	randomUDP        *randomUDPListener
-	counters         map[int64]*atomic.Int64
 	revision         int64
 	syncError        string
 	wg               sync.WaitGroup
@@ -76,12 +75,11 @@ type Engine struct {
 	challengeServers map[int32]*http.Server
 	ipRecoveryConfig *pb.IPRecoveryConfig
 	ipRecoveryCancel context.CancelFunc
-	ipRecoveryDone   <-chan struct{}
 	ipRecoveryStatus atomic.Pointer[pb.IPRecoveryStatus]
-	ipRecoveryAPI    func() iprecovery.API
 	ipRecoveryProbe  func(context.Context, string) (bool, error)
 	ddnsWake         chan struct{}
 	publicIPWake     chan struct{}
+	refreshAddresses int64
 	ddnsConfig       *pb.DDNSConfig
 	ddnsCancel       context.CancelFunc
 	ddnsStatus       atomic.Pointer[pb.DDNSStatus]
@@ -94,8 +92,8 @@ type Engine struct {
 
 var buffers = sync.Pool{New: func() any { b := make([]byte, BufferSize); return &b }}
 
-func NewEngine(s *State, maxConnections int64) (*Engine, error) {
-	e := &Engine{state: s, users: map[int64]*Account{}, retired: map[string]*Account{}, listeners: map[int64]*listener{}, counters: map[int64]*atomic.Int64{}}
+func NewEngine(maxConnections int64) *Engine {
+	e := &Engine{users: make(map[int64]*Account), listeners: make(map[int64]*listener)}
 	e.h2 = newH2Transport()
 	e.clientTCPBrutal = newClientTCPBrutal()
 	e.brutalBudget = brutal.NewBudget(0)
@@ -104,44 +102,13 @@ func NewEngine(s *State, maxConnections int64) (*Engine, error) {
 	e.udpListeners = map[int64]*udpListener{}
 	e.udpNonces = map[string]time.Time{}
 	e.ddnsClient = ddns.NewClient
-	e.ipRecoveryAPI = iprecovery.NewClient
 	e.ipRecoveryProbe = iprecovery.Ping
 	e.ddnsWake = make(chan struct{}, 1)
 	e.publicIPWake = make(chan struct{}, 1)
 	e.maxConnections.Store(maxConnections)
-	users, err := s.LoadUsers()
-	if err != nil {
-		return nil, err
-	}
-	for id, d := range users {
-		e.users[id] = newAccount(id, d, s)
-	}
-	retired, err := s.LoadRetired()
-	if err != nil {
-		return nil, err
-	}
-	for key, d := range retired {
-		parts := strings.Split(key, ":")
-		if len(parts) != 2 {
-			return nil, errors.New("invalid retired quota identity")
-		}
-		id, err := strconv.ParseInt(parts[0], 10, 64)
-		if err != nil {
-			return nil, err
-		}
-		e.retired[key] = newAccount(id, d, s)
-	}
-	counts, err := s.LoadRules()
-	if err != nil {
-		return nil, err
-	}
-	for id, n := range counts {
-		v := &atomic.Int64{}
-		v.Store(n)
-		e.counters[id] = v
-	}
 	e.egress = newEgressManager(e.h2, &e.udpQueued)
-	return e, nil
+	e.replay = handshakereplay.NewMemory()
+	return e
 }
 func (e *Engine) Apply(c *pb.ControlMessage) error {
 	e.mu.Lock()
@@ -163,35 +130,13 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 		}
 		e.targetPolicy.Store(policy)
 	}
-	if err := e.restoreState(c); err != nil {
-		return err
-	}
-	for _, ack := range c.AcknowledgedUsage {
-		key := epochKey(ack.UserId, ack.QuotaEpoch)
-		a := e.retired[key]
-		if a == nil {
-			continue
-		}
-		a.mu.Lock()
-		ackCharged := ack.ChargedBytes
-		if ackCharged == 0 && a.disk.Charged == ack.Traffic {
-			ackCharged = ack.Traffic
-		}
-		matches := a.active.Load() == 0 && a.disk.Spent == ack.Spent && a.disk.Released == ack.Released && a.disk.Traffic == ack.Traffic && a.disk.UnlimitedSpent == ack.UnlimitedSpent && a.disk.Charged == ackCharged
-		a.mu.Unlock()
-		if matches {
-			if err := e.state.DropRetired(key); err != nil {
-				return err
-			}
-			delete(e.retired, key)
-		}
-	}
-	if err := e.state.SaveConfig(c); err != nil {
-		return err
-	}
 	if err := e.configureUpdate(c.Update); err != nil {
 		return err
 	}
+	return e.applyForwarding(c)
+}
+
+func (e *Engine) applyForwarding(c *pb.ControlMessage) error {
 	restartListeners := false
 	if c.Node != nil {
 		old := e.node.Load()
@@ -205,6 +150,12 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 		e.configureIPRecovery(c.Node.IpRecovery)
 		e.configureDDNS(c.Node.Ddns)
 		e.configurePublicIP(c.Node.ReportPublicIp && (c.Node.Ddns == nil || !c.Node.Ddns.Enabled))
+		if c.Node.RefreshAddressesUnix > e.refreshAddresses {
+			if e.refreshAddresses != 0 || time.Now().Unix()-c.Node.RefreshAddressesUnix < 60 {
+				e.refreshNetworkAddresses()
+			}
+			e.refreshAddresses = c.Node.RefreshAddressesUnix
+		}
 	} else {
 		e.configureIPRecovery(nil)
 		e.configureDDNS(nil)
@@ -212,42 +163,19 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 	}
 
 	wantedUsers := map[int64]bool{}
-	resetUsers := map[int64]bool{}
 	for _, p := range c.Users {
 		wantedUsers[p.Id] = true
 		a := e.users[p.Id]
-		if a != nil && a.disk.Epoch != p.QuotaEpoch {
-			a.mu.Lock()
-			if p.QuotaEpoch < a.disk.Epoch {
-				a.mu.Unlock()
-				return errors.New("quota epoch regressed")
-			}
-			a.policy = nil
-			if err := a.persist(); err != nil {
-				a.mu.Unlock()
-				return err
-			}
-			e.retired[epochKey(a.id, a.disk.Epoch)] = a
-			a.mu.Unlock()
-			a = nil
-			resetUsers[p.Id] = true
-		}
 		if a == nil {
-			a = newAccount(p.Id, DiskUser{Epoch: p.QuotaEpoch}, e.state)
-			if err := e.state.SaveUser(p.Id, a.disk); err != nil {
-				return err
-			}
+			a = newAccount()
 			e.users[p.Id] = a
 		}
-		if err := a.configure(p); err != nil {
-			return err
-		}
+		a.configure(p)
 	}
 	for id, a := range e.users {
 		if !wantedUsers[id] {
-			a.mu.Lock()
-			a.policy = nil
-			a.mu.Unlock()
+			a.configure(nil)
+			delete(e.users, id)
 		}
 	}
 	wanted := map[int64]*pb.Rule{}
@@ -258,7 +186,7 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 	}
 	for id, l := range e.listeners {
 		r := wanted[id]
-		if restartListeners || resetUsers[l.rule.UserId] || r == nil || !sameRuntimeRule(r, l.rule) {
+		if restartListeners || r == nil || !sameRuntimeRule(r, l.rule) {
 			l.cancel()
 			l.ln.Close()
 			delete(e.listeners, id)
@@ -297,14 +225,9 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 		l.runtime.h2 = e.h2
 		l.runtime.dialTarget = e.dialTarget
 		e.listeners[id] = l
-		count := e.counters[id]
-		if count == nil {
-			count = &atomic.Int64{}
-			e.counters[id] = count
-		}
 		a := e.users[r.UserId]
 		e.wg.Add(1)
-		go e.accept(l, a, count)
+		go e.accept(l, a)
 	}
 	errs = append(errs, e.configureTLSInbounds(c, restartListeners)...)
 	errs = append(errs, e.configureUDP(c)...)
@@ -315,7 +238,8 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 	}
 	return nil
 }
-func (e *Engine) accept(l *listener, a *Account, count *atomic.Int64) {
+
+func (e *Engine) accept(l *listener, a *Account) {
 	defer e.wg.Done()
 	for {
 		c, err := l.ln.Accept()
@@ -345,12 +269,13 @@ func (e *Engine) accept(l *listener, a *Account, count *atomic.Int64) {
 			defer e.wg.Done()
 			defer e.connections.Add(-1)
 			defer a.active.Add(-1)
-			e.forward(l, c, a, count)
+			e.forward(l, c, a)
 		}()
 	}
 }
-func (e *Engine) forward(l *listener, client net.Conn, a *Account, count *atomic.Int64) {
+func (e *Engine) forward(l *listener, client net.Conn, a *Account) {
 	defer client.Close()
+	defer context.AfterFunc(l.ctx, func() { client.Close() })()
 	trusted := l.rule.ProxyTrustedCidrs
 	if node := e.node.Load(); node != nil && node.SecurityConfigured {
 		trusted = node.ProxyTrustedCidrs
@@ -359,9 +284,9 @@ func (e *Engine) forward(l *listener, client net.Conn, a *Account, count *atomic
 	if err != nil {
 		return
 	}
-	e.forwardPrepared(l, effective, addresses, a, count)
+	e.forwardPrepared(l, effective, addresses, a)
 }
-func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAddresses, a *Account, count *atomic.Int64) {
+func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAddresses, a *Account) {
 	// A shared SNI listener must never terminate or wrap the client's TLS session.
 	if l.rule.TlsInboundId != 0 && l.rule.OriginTls.GetEnabled() {
 		return
@@ -390,9 +315,11 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 		return
 	}
 	defer release()
-	rate := connectionRate(target, l.rule)
-	defer a.beginMeter(rate)()
-	ctx = context.WithValue(ctx, meteringKey{}, rate)
+	traffic := trafficSink{queue: &e.usage, route: connectionBillingRoute(target, l.rule), rate: connectionRate(target, l.rule)}
+	if !a.billingAllowed(traffic.rate) {
+		target.Close()
+		return
+	}
 	if err = writeProxy(target, l.rule.ProxySend, addresses, e.node.Load().GetProxyNyanpassCompat()); err != nil {
 		target.Close()
 		return
@@ -453,15 +380,15 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 			case <-stopped:
 				return
 			case <-ticker.C:
-				if !a.billingAllowed(rate) || (l.rule.EgressNodeId == 0 && l.rule.EgressGroupId == 0 && !e.targetAllowed(target)) || (l.runtime.idleTimeout > 0 && time.Since(time.Unix(0, activity.Load())) >= l.runtime.idleTimeout) {
+				if !a.billingAllowed(traffic.rate) || (l.rule.EgressNodeId == 0 && l.rule.EgressGroupId == 0 && !e.targetAllowed(target)) || (l.runtime.idleTimeout > 0 && time.Since(time.Unix(0, activity.Load())) >= l.runtime.idleTimeout) {
 					cancel()
 				}
 			}
 		}
 	}()
 	result := make(chan error, 2)
-	go func() { result <- copyData(ctx, target, client, a, count, l.runtime.limiter) }()
-	go func() { result <- copyData(ctx, client, target, a, count, l.runtime.limiter) }()
+	go func() { result <- copyData(ctx, target, client, a, traffic, l.runtime.limiter) }()
+	go func() { result <- copyData(ctx, client, target, a, traffic, l.runtime.limiter) }()
 	first := <-result
 	if first != nil {
 		cancel()
@@ -476,51 +403,46 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 }
 
 type activityKey struct{}
+type trafficSink struct {
+	queue *usageQueue
+	route int64
+	rate  int64
+}
 
-func copyData(ctx context.Context, dst, src net.Conn, a *Account, count *atomic.Int64, limits ...*rate.Limiter) error {
+func copyData(ctx context.Context, dst, src net.Conn, a *Account, traffic trafficSink, limits ...*rate.Limiter) error {
 	activity, _ := ctx.Value(activityKey{}).(*atomic.Int64)
-	rate, ok := ctx.Value(meteringKey{}).(int64)
-	if !ok {
-		rate = 10000
-	}
 	send := func(n int, write func(int) (int, error)) error {
+		if !a.billingAllowed(traffic.rate) {
+			return ErrQuota
+		}
 		if activity != nil {
 			activity.Store(time.Now().UnixNano())
 		}
-		for remaining := n; remaining > 0; {
-			reservation, err := a.takeTraffic(ctx, remaining, rate)
-			if err != nil {
-				return err
-			}
-			size := reservation.n
-			if err = a.limiter.WaitN(ctx, size); err != nil {
-				reservation.finish(0)
-				return err
-			}
-			for _, limiter := range limits {
-				if limiter != nil {
-					if err = limiter.WaitN(ctx, size); err != nil {
-						reservation.finish(0)
-						return err
-					}
+		if err := a.limiter.WaitN(ctx, n); err != nil {
+			return err
+		}
+		for _, limiter := range limits {
+			if limiter != nil {
+				if err := limiter.WaitN(ctx, n); err != nil {
+					return err
 				}
 			}
-			_ = dst.SetWriteDeadline(time.Now().Add(30 * time.Second))
-			written, err := write(size)
-			if written > 0 && activity != nil {
+		}
+		if !a.billingAllowed(traffic.rate) {
+			return ErrQuota
+		}
+		_ = dst.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		written, err := write(n)
+		if written > 0 {
+			traffic.queue.add(traffic.route, written)
+			if activity != nil {
 				activity.Store(time.Now().UnixNano())
 			}
-			reservation.finish(written)
-			count.Add(int64(written))
-			remaining -= written
-			if err != nil {
-				return err
-			}
-			if written != size {
-				return io.ErrShortWrite
-			}
 		}
-		return nil
+		if err == nil && written != n {
+			return io.ErrShortWrite
+		}
+		return err
 	}
 	if activity != nil {
 		if handled, err := spliceStream(dst, src, send); handled {
@@ -569,63 +491,15 @@ func closeForwardWrite(dst net.Conn) {
 func (e *Engine) Report() (*pb.AgentMessage, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, a := range e.users {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-	}
-	for _, a := range e.retired {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-	}
-	r := &pb.AgentMessage{ProtocolVersion: pb.CurrentVersion, AgentVersion: release.Version, UpdateSupported: e.updateDirectory != "", UpdateStatus: e.readUpdateStatus(), AcmeAck: e.acmeAck.Load(), Probe: e.probe.Load(), InstanceId: e.state.Instance, AppliedRevision: e.revision, Error: e.syncError, ActiveConnections: e.connections.Load(), DdnsStatus: e.ddnsStatus.Load(), PublicIp: e.publicIP.Load(), IpRecoveryStatus: e.ipRecoveryStatus.Load()}
-	pending, err := e.state.RestorePending()
-	if err != nil {
-		return nil, err
-	}
-	if pending {
-		r.RestoreState = true
-		r.AppliedRevision = 0
-		r.ActiveConnections = 0
-		return r, nil
-	}
-	users := map[int64]DiskUser{}
-	for _, a := range e.users {
-		u, wanted, err := a.report()
-		if err != nil {
-			return nil, err
-		}
-		if a.disk.Issued > 0 || u.Spent > 0 || u.Traffic > 0 || u.Released > 0 || u.UnlimitedSpent > 0 {
-			r.Usage = append(r.Usage, u)
-		}
-		users[a.id] = a.disk
-		if wanted {
-			r.RequestUsers = append(r.RequestUsers, a.id)
-		}
-	}
-	retired := map[string]DiskUser{}
-	for key, a := range e.retired {
-		u, _, err := a.report()
-		if err != nil {
-			return nil, err
-		}
-		r.Usage = append(r.Usage, u)
-		retired[key] = a.disk
-	}
-	values := map[int64]int64{}
-	for id, v := range e.counters {
-		values[id] = v.Load()
-		r.RuleUsage = append(r.RuleUsage, &pb.RuleUsage{RuleId: id, Traffic: values[id]})
-	}
-	if err := e.state.checkpoint(users, values, retired); err != nil {
-		for _, a := range e.users {
-			a.fatal = err
-		}
-		return nil, err
-	}
+	r := &pb.AgentMessage{ProtocolVersion: pb.CurrentVersion, AgentVersion: release.Version, UpdateSupported: e.updateDirectory != "", UpdateStatus: e.readUpdateStatus(), AcmeAck: e.acmeAck.Load(), Probe: e.probe.Load(), AppliedRevision: e.revision, Error: e.syncError, ActiveConnections: e.connections.Load(), DdnsStatus: e.ddnsStatus.Load(), PublicIp: e.publicIP.Load(), IpRecoveryStatus: e.ipRecoveryStatus.Load()}
 	return r, nil
 }
 func (e *Engine) Close() {
 	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
 	e.closed = true
 	if e.ipRecoveryCancel != nil {
 		e.ipRecoveryCancel()
@@ -679,7 +553,4 @@ func (e *Engine) Close() {
 		server.Close()
 	}
 	e.wg.Wait()
-	if _, err := e.Report(); err != nil {
-		slog.Error("final usage checkpoint", "error", err)
-	}
 }

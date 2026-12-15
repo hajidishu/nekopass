@@ -247,9 +247,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.agentListener != nil {
-		pending := plan
-		pending.endpoint = previous.endpoint
-		if e := s.agentListener.apply(pending); e != nil {
+		if e := s.agentListener.apply(plan); e != nil {
 			fail(w, 409, e.Error())
 			return
 		}
@@ -260,9 +258,6 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		s.dbError(w, e)
 		return
-	}
-	if s.agentListener != nil {
-		_ = s.agentListener.apply(plan)
 	}
 	writeJSON(w, 200, v)
 }

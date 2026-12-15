@@ -8,27 +8,13 @@ import (
 
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"github.com/nekopass/nekopass/internal/release"
-	bolt "go.etcd.io/bbolt"
 )
 
 func (e *Engine) SetUpdateDirectory(directory string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.updateDirectory = directory
-	return e.state.db.View(func(tx *bolt.Tx) error {
-		data := tx.Bucket([]byte("meta")).Get([]byte("update"))
-		if len(data) > 0 {
-			return json.Unmarshal(data, &e.updateStatus)
-		}
-		return nil
-	})
-}
-func (e *Engine) saveUpdateStatus() error {
-	data, err := json.Marshal(e.updateStatus)
-	if err != nil {
-		return err
-	}
-	return e.state.db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("meta")).Put([]byte("update"), data) })
+	return nil
 }
 func (e *Engine) configureUpdate(request *pb.UpdateRequest) error {
 	if request == nil {
@@ -40,15 +26,29 @@ func (e *Engine) configureUpdate(request *pb.UpdateRequest) error {
 	if e.updateStatus != nil && request.Generation <= e.updateStatus.Generation {
 		return nil
 	}
+	if e.updateDirectory != "" {
+		if request.Version == release.Version {
+			e.updateStatus = &pb.UpdateStatus{Generation: request.Generation, Version: request.Version, State: "completed"}
+			return nil
+		}
+		// The updater's request and result files survive a service restart.
+		var previous pb.UpdateRequest
+		if data, err := os.ReadFile(filepath.Join(e.updateDirectory, "update-request.json")); err == nil &&
+			json.Unmarshal(data, &previous) == nil && previous.Generation == request.Generation && previous.Version == request.Version {
+			e.updateStatus = &pb.UpdateStatus{Generation: request.Generation, Version: request.Version, State: "queued"}
+			return nil
+		}
+		e.updateStatus = &pb.UpdateStatus{Generation: request.Generation, Version: request.Version, State: "queued"}
+		if result := e.readUpdateStatus(); result.State != "queued" {
+			e.updateStatus = result
+			return nil
+		}
+	}
 	e.updateStatus = &pb.UpdateStatus{Generation: request.Generation, Version: request.Version, State: "queued"}
 	if e.updateDirectory == "" {
 		e.updateStatus.State = "failed"
 		e.updateStatus.Error = "请先用新版安装脚本接入节点更新服务"
-		return e.saveUpdateStatus()
-	}
-	// Persist the consumed generation before a root helper can restart this process.
-	if err := e.saveUpdateStatus(); err != nil {
-		return err
+		return nil
 	}
 	data, _ := json.Marshal(map[string]any{"generation": request.Generation, "version": request.Version})
 	tmp, err := os.CreateTemp(e.updateDirectory, ".update-request-*")
@@ -69,7 +69,7 @@ func (e *Engine) configureUpdate(request *pb.UpdateRequest) error {
 	if err != nil {
 		e.updateStatus.State = "failed"
 		e.updateStatus.Error = "无法写入节点更新任务"
-		return e.saveUpdateStatus()
+		return nil
 	}
 	return nil
 }

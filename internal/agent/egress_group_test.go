@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -141,7 +140,7 @@ func TestGroupAuthenticatedHealthAllTransports(t *testing.T) {
 				cfg.Node.Tls.PaddingEnabled = true
 				r.Tls.PaddingEnabled = true
 			}
-			if err := exit.Apply(cfg); err != nil {
+			if err := exit.applyFixture(cfg); err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -169,7 +168,7 @@ func TestGroupAuthenticatedHealthAllTransports(t *testing.T) {
 				}
 			}
 			cfg.EgressRules = nil
-			if err := exit.Apply(cfg); err != nil {
+			if err := exit.applyFixture(cfg); err != nil {
 				t.Fatal(err)
 			}
 			if c, err := dialEgress(ctx, ctx, r, tunnelHealthTarget, r.Protocol == "udp", h2, &queued); err == nil {
@@ -192,7 +191,7 @@ func TestGroupTargetRejectionDoesNotLookLikeTunnelFailure(t *testing.T) {
 				cfg.EgressRules[0].Protocol = network
 				cfg.Node.SecurityConfigured = true
 				cfg.Node.TargetDenyCidrs = []string{"127.0.0.0/8"}
-				if err := exit.Apply(cfg); err != nil {
+				if err := exit.applyFixture(cfg); err != nil {
 					t.Fatal(err)
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -227,7 +226,7 @@ func TestGroupTCPFailoverStickySessionsAndQuota(t *testing.T) {
 	exit, _, cfg, r := h2Fixture(t, target.Addr().String())
 	randomFixture(t, cfg, r, "chacha20-poly1305")
 	cfg.Node.TunnelProtocol = "plain_tcp"
-	if err = exit.Apply(cfg); err != nil {
+	if err := exit.applyFixture(cfg); err != nil {
 		t.Fatal(err)
 	}
 	dead, err := net.Listen("tcp", "127.0.0.1:0")
@@ -236,15 +235,7 @@ func TestGroupTCPFailoverStickySessionsAndQuota(t *testing.T) {
 	}
 	deadPort := int32(dead.Addr().(*net.TCPAddr).Port)
 	dead.Close()
-	state, err := OpenState(filepath.Join(t.TempDir(), "entry.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	entry, err := NewEngine(state, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
+	entry := NewEngine(100)
 	defer entry.Close()
 	r.EgressNodeId = 0
 	r.EgressGroupId = 10
@@ -259,7 +250,7 @@ func TestGroupTCPFailoverStickySessionsAndQuota(t *testing.T) {
 	r.HealthIntervalSeconds = 2
 	r.EgressStrategy = "round_robin"
 	message := &pb.ControlMessage{Revision: 1, Node: &pb.NodeConfig{Enabled: true, ListenHost: "127.0.0.1", SecurityConfigured: true, DialTimeoutSeconds: 8, IdleTimeoutSeconds: 300, MaxConnections: 100}, Users: []*pb.UserPolicy{{Id: 5, Enabled: true, QuotaEpoch: 3, Issued: 1 << 20}}, Rules: []*pb.Rule{r}}
-	if err = entry.Apply(message); err != nil {
+	if err := entry.applyFixture(message); err != nil {
 		t.Fatal(err)
 	}
 	l := entry.listeners[r.Id]
@@ -285,7 +276,7 @@ func TestGroupTCPFailoverStickySessionsAndQuota(t *testing.T) {
 	updated.Revision++
 	updated.Rules[0].EgressStrategy = "random"
 	updated.Rules[0].EgressPeers[0].Weight = 4
-	if err = entry.Apply(updated); err != nil {
+	if err := entry.applyFixture(updated); err != nil {
 		t.Fatal(err)
 	}
 	if entry.listeners[r.Id] != l {
@@ -293,18 +284,13 @@ func TestGroupTCPFailoverStickySessionsAndQuota(t *testing.T) {
 	}
 	echo()
 	deadline := time.Now().Add(time.Second)
-	for entry.counters[r.Id].Load() != 20 && time.Now().Before(deadline) {
+	for entry.fixtureBytes(r.Id) != 20 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if entry.counters[r.Id].Load() != 20 {
-		t.Fatal("health or failover counted as payload", entry.counters[r.Id].Load())
+	if entry.fixtureBytes(r.Id) != 20 {
+		t.Fatal("health or failover counted as payload", entry.fixtureBytes(r.Id))
 	}
-	entry.users[5].mu.Lock()
-	traffic := entry.users[5].disk.Traffic
-	entry.users[5].mu.Unlock()
-	if traffic != 20 {
-		t.Fatal("user payload accounting changed", traffic)
-	}
+
 }
 
 func TestGroupUDPMixedTransportsStickySessionsAndMetering(t *testing.T) {
@@ -332,21 +318,13 @@ func TestGroupUDPMixedTransportsStickySessionsAndMetering(t *testing.T) {
 		cfg.EgressRules[0].Protocol = "udp"
 		r.TunnelProtocol = mode
 		r.Protocol = "udp"
-		if err = exit.Apply(cfg); err != nil {
+		if err := exit.applyFixture(cfg); err != nil {
 			t.Fatal(err)
 		}
 		peers = append(peers, &pb.EgressPeer{NodeId: int64(30 + i), Host: r.TunnelHost, Port: r.TunnelPort, Token: r.TunnelToken, Protocol: mode, Tls: r.Tls, Weight: 1})
 		base = r
 	}
-	state, err := OpenState(filepath.Join(t.TempDir(), "udp-entry.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	entry, err := NewEngine(state, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
+	entry := NewEngine(100)
 	defer entry.Close()
 	r := proto.Clone(base).(*pb.Rule)
 	r.Enabled = true
@@ -361,7 +339,7 @@ func TestGroupUDPMixedTransportsStickySessionsAndMetering(t *testing.T) {
 	r.Targets = []string{echo.LocalAddr().String()}
 	r.Tls = nil
 	message := &pb.ControlMessage{Revision: 1, Node: &pb.NodeConfig{Enabled: true, SecurityConfigured: true, MaxConnections: 100, DialTimeoutSeconds: 8, UdpIdleTimeoutSeconds: 60}, Users: []*pb.UserPolicy{{Id: 5, Enabled: true, QuotaEpoch: 3, Issued: 1 << 20}}, Rules: []*pb.Rule{r}}
-	if err = entry.Apply(message); err != nil {
+	if err := entry.applyFixture(message); err != nil {
 		t.Fatal(err)
 	}
 	l := entry.udpListeners[r.Id]
@@ -402,7 +380,7 @@ func TestGroupUDPMixedTransportsStickySessionsAndMetering(t *testing.T) {
 	updated := proto.Clone(message).(*pb.ControlMessage)
 	updated.Revision++
 	updated.Rules[0].EgressStrategy = "random"
-	if err = entry.Apply(updated); err != nil {
+	if err := entry.applyFixture(updated); err != nil {
 		t.Fatal(err)
 	}
 	if entry.udpListeners[r.Id] != l {
@@ -412,10 +390,10 @@ func TestGroupUDPMixedTransportsStickySessionsAndMetering(t *testing.T) {
 		check(c, []byte("still same association"))
 	}
 	deadline := time.Now().Add(time.Second)
-	for entry.counters[r.Id].Load() != used && time.Now().Before(deadline) {
+	for entry.fixtureBytes(r.Id) != used && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if entry.counters[r.Id].Load() != used {
-		t.Fatal("UDP group accounting included framing/probes", entry.counters[r.Id].Load(), used)
+	if entry.fixtureBytes(r.Id) != used {
+		t.Fatal("UDP group accounting included framing/probes", entry.fixtureBytes(r.Id), used)
 	}
 }

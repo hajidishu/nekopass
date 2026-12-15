@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,7 +29,7 @@ func h3PaddingFixture(t *testing.T, target string, serverPad bool) (*Engine, *h2
 	c.Node.Tls.QuicPadding = &pb.QUICPaddingConfig{Enabled: serverPad, MaxPadding: 1400, BurstBytes: 8192, BytesPerSecond: 8192}
 	r.Tls.QuicPadding = proto.Clone(c.Node.Tls.QuicPadding).(*pb.QUICPaddingConfig)
 	r.Tls.QuicPadding.Enabled = true
-	if err := e.Apply(c); err != nil {
+	if err := e.applyFixture(c); err != nil {
 		t.Fatal(err)
 	}
 	return e, h, c, r
@@ -88,7 +87,7 @@ func TestH3PaddingUDPBoundaryAndRevocation(t *testing.T) {
 	exit, h, c, r := h3PaddingFixture(t, target, true)
 	c.EgressRules[0].Protocol = "udp"
 	r.Protocol = "udp"
-	if err := exit.Apply(c); err != nil {
+	if err := exit.applyFixture(c); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -111,7 +110,7 @@ func TestH3PaddingUDPBoundaryAndRevocation(t *testing.T) {
 		}
 	}
 	c.EgressRules = nil
-	if err := exit.Apply(c); err != nil {
+	if err := exit.applyFixture(c); err != nil {
 		t.Fatal(err)
 	}
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
@@ -128,15 +127,7 @@ func TestH3PaddingUDPBoundaryAndRevocation(t *testing.T) {
 func TestH3PaddingMetering(t *testing.T) {
 	target, _ := inboundEcho(t, false)
 	_, _, _, r := h3PaddingFixture(t, target, true)
-	state, err := OpenState(filepath.Join(t.TempDir(), "entry.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	entry, err := NewEngine(state, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
+	entry := NewEngine(100)
 	defer entry.Close()
 	r.Enabled = true
 	r.Protocol = "tcp"
@@ -144,7 +135,7 @@ func TestH3PaddingMetering(t *testing.T) {
 	r.Targets = []string{target}
 	r.MeteringConfigured = true
 	r.TrafficRate = 25000
-	if err = entry.Apply(&pb.ControlMessage{Node: &pb.NodeConfig{Enabled: true, MaxConnections: 100, DialTimeoutSeconds: 8, SecurityConfigured: true}, Users: []*pb.UserPolicy{{Id: 5, Enabled: true, QuotaEpoch: 3, Issued: 1 << 20, MeteringConfigured: true}}, Rules: []*pb.Rule{r}}); err != nil {
+	if err := entry.applyFixture(&pb.ControlMessage{Node: &pb.NodeConfig{Enabled: true, MaxConnections: 100, DialTimeoutSeconds: 8, SecurityConfigured: true}, Users: []*pb.UserPolicy{{Id: 5, Enabled: true, QuotaEpoch: 3, Issued: 1 << 20, MeteringConfigured: true}}, Rules: []*pb.Rule{r}}); err != nil {
 		t.Fatal(err)
 	}
 	c, err := net.Dial("tcp", entry.listeners[r.Id].ln.Addr().String())
@@ -162,14 +153,12 @@ func TestH3PaddingMetering(t *testing.T) {
 		t.Fatal(err)
 	}
 	until := time.Now().Add(time.Second)
-	for entry.counters[r.Id].Load() != 20 && time.Now().Before(until) {
+	for entry.fixtureBytes(r.Id) != 20 && time.Now().Before(until) {
 		time.Sleep(time.Millisecond)
 	}
-	entry.users[5].mu.Lock()
-	raw, charged := entry.users[5].disk.Traffic, entry.users[5].disk.Charged
-	entry.users[5].mu.Unlock()
-	if raw != 20 || charged != 50 {
-		t.Fatal("QUIC padding charged as user payload", raw, charged)
+	raw := entry.fixtureBytes(r.Id)
+	if raw != 20 {
+		t.Fatal("QUIC padding charged as user payload", raw)
 	}
 }
 func TestH3PaddingPoolConcurrency(t *testing.T) {
@@ -235,7 +224,7 @@ func TestH3PaddingRealWebsiteAndFallback(t *testing.T) {
 	defer site.Close()
 	e, _, c, r := h3PaddingFixture(t, "127.0.0.1:1", true)
 	c.Node.Tls.FallbackUrl = site.URL
-	if err := e.Apply(c); err != nil {
+	if err := e.applyFixture(c); err != nil {
 		t.Fatal(err)
 	}
 	roots := x509.NewCertPool()
@@ -277,7 +266,7 @@ func TestH3PaddingRealWebsiteAndFallback(t *testing.T) {
 		t.Fatal("fallback failed or credentials leaked")
 	}
 	c.Node.Tls.FallbackUrl = ""
-	if err = e.Apply(c); err != nil {
+	if err := e.applyFixture(c); err != nil {
 		t.Fatal(err)
 	}
 	response, err = client.Get(address)
@@ -376,14 +365,14 @@ func TestH3PaddingConfigurationReload(t *testing.T) {
 	original := e.h3Listener
 	updated := proto.Clone(cfg).(*pb.ControlMessage)
 	updated.Node.Tls.QuicPadding.MaxPadding = 512
-	if err := e.Apply(updated); err != nil {
+	if err := e.applyFixture(updated); err != nil {
 		t.Fatal(err)
 	}
 	if e.h3Listener == original || e.h3Listener.server.QUICConfig.PacketPadding.MaxPadding != 512 {
 		t.Fatal("updated policy did not replace listener configuration")
 	}
 	current := e.h3Listener
-	if err := e.Apply(updated); err != nil {
+	if err := e.applyFixture(updated); err != nil {
 		t.Fatal(err)
 	}
 	if e.h3Listener != current {

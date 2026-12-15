@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 	"net"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -34,24 +33,16 @@ func TestRawTLSPaddingDoesNotChargeFramingOrPadding(t *testing.T) {
 	cfg.Node.Tls.PaddingEnabled = true
 	rule.TunnelProtocol = "tls_tcp"
 	rule.Tls.PaddingEnabled = true
-	if err = exit.Apply(cfg); err != nil {
+	if err := exit.applyFixture(cfg); err != nil {
 		t.Fatal(err)
 	}
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	entry, err := NewEngine(state, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
+	entry := NewEngine(100)
 	defer entry.Close()
 	rule.Enabled = true
 	rule.Protocol = "tcp"
 	rule.ListenHost = "127.0.0.1"
 	rule.Targets = []string{target.Addr().String()}
-	if err = entry.Apply(&pb.ControlMessage{Revision: 1, Node: &pb.NodeConfig{Enabled: true, ListenHost: "127.0.0.1", MaxConnections: 100, SecurityConfigured: true, IdleTimeoutSeconds: 300, DialTimeoutSeconds: 8}, Users: []*pb.UserPolicy{{Id: 5, Enabled: true, QuotaEpoch: 3, Issued: 1 << 20}}, Rules: []*pb.Rule{rule}}); err != nil {
+	if err := entry.applyFixture(&pb.ControlMessage{Revision: 1, Node: &pb.NodeConfig{Enabled: true, ListenHost: "127.0.0.1", MaxConnections: 100, SecurityConfigured: true, IdleTimeoutSeconds: 300, DialTimeoutSeconds: 8}, Users: []*pb.UserPolicy{{Id: 5, Enabled: true, QuotaEpoch: 3, Issued: 1 << 20}}, Rules: []*pb.Rule{rule}}); err != nil {
 		t.Fatal(err)
 	}
 	c, err := net.Dial("tcp", entry.listeners[rule.Id].ln.Addr().String())
@@ -76,18 +67,13 @@ func TestRawTLSPaddingDoesNotChargeFramingOrPadding(t *testing.T) {
 	}
 	want := int64(2 * len(payload))
 	deadline := time.Now().Add(time.Second)
-	for entry.counters[rule.Id].Load() != want && time.Now().Before(deadline) {
+	for entry.fixtureBytes(rule.Id) != want && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if entry.counters[rule.Id].Load() != want {
+	if entry.fixtureBytes(rule.Id) != want {
 		t.Fatal("rule charged padding")
 	}
-	entry.users[5].mu.Lock()
-	traffic := entry.users[5].disk.Traffic
-	entry.users[5].mu.Unlock()
-	if traffic != want {
-		t.Fatal("user charged padding", traffic, want)
-	}
+
 }
 
 func TestRawTLSPaddingForwardingHalfCloseAndAuthentication(t *testing.T) {
@@ -112,7 +98,7 @@ func TestRawTLSPaddingForwardingHalfCloseAndAuthentication(t *testing.T) {
 	rule.Tls.PaddingEnabled = true
 	cfg.Node.Tls.PaddingScheme = []string{"stop=8", "0=30-30", "1=100-200", "2=400-500,c,500-1000", "3=500-1000"}
 	rule.Tls.PaddingScheme = cfg.Node.Tls.PaddingScheme
-	if err = exit.Apply(cfg); err != nil {
+	if err := exit.applyFixture(cfg); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -155,7 +141,7 @@ func TestRawTLSPaddingForwardingHalfCloseAndAuthentication(t *testing.T) {
 		t.Fatal("required padding silently downgraded")
 	}
 	cfg.Node.Tls.PaddingEnabled = false
-	if err = exit.Apply(cfg); err != nil {
+	if err := exit.applyFixture(cfg); err != nil {
 		t.Fatal(err)
 	}
 	if c, err := dialTunnel(ctx, rule, target.Addr().String()); err == nil {
@@ -187,7 +173,7 @@ func TestRawTLSPaddingUDPAndOtherModes(t *testing.T) {
 	rule.Tls.PaddingEnabled = true
 	cfg.EgressRules[0].Protocol = "udp"
 	rule.Protocol = "udp"
-	if err = exit.Apply(cfg); err != nil {
+	if err := exit.applyFixture(cfg); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

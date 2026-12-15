@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -49,28 +48,32 @@ func TestRebuiltMachineReconnectsUsingOriginalNodeKey(t *testing.T) {
 	pb.RegisterControlServer(server, &control.StreamServer{Server: control.New(pool)})
 	go server.Serve(ln)
 	defer server.Stop()
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	e, err := NewEngine(state, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a, b := NewEngine(1), NewEngine(1)
 	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- Run(runCtx, e, "http://"+ln.Addr().String(), key) }()
-	defer func() { cancel(); <-done; e.Close() }()
+	done := make(chan error, 2)
+	for _, engine := range []*Engine{a, b} {
+		go func() { done <- Run(runCtx, engine, "http://"+ln.Addr().String(), key) }()
+	}
+	defer func() {
+		cancel()
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}
+		a.Close()
+		b.Close()
+	}()
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		var identity string
-		pool.QueryRow(ctx, "SELECT instance_id FROM nodes WHERE id=$1", node).Scan(&identity)
-		pending, _ := state.RestorePending()
-		if identity == state.Instance && !pending {
+		if err := pool.QueryRow(ctx, "SELECT instance_id FROM nodes WHERE id=$1", node).Scan(&identity); err != nil {
+			t.Fatal(err)
+		}
+		if identity == "" && a.node.Load().GetNodeId() == node && b.node.Load().GetNodeId() == node {
 			return
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatal("new machine failed to restore and rebind its original node")
+	t.Fatal("both rebuilt Agents did not receive configuration with the same node key")
 }

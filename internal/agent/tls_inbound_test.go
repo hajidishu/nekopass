@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -57,15 +56,8 @@ func inboundEcho(t *testing.T, secure bool) (string, string) {
 }
 func inboundFixture(t *testing.T, root string, targets ...string) (*Engine, *pb.ControlMessage, string, *tls.Config) {
 	t.Helper()
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := NewEngine(state, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { engine.Close(); state.Close() })
+	engine := NewEngine(100)
+	t.Cleanup(engine.Close)
 	port := inboundPort(t)
 	config := &pb.ControlMessage{Revision: 1, Node: &pb.NodeConfig{NodeId: 2, Enabled: true, ListenHost: "127.0.0.1", MaxConnections: 100, SecurityConfigured: true, TlsInbounds: []*pb.SharedTLSInbound{{Id: 1, Port: port, Enabled: true, Passthrough: true, AllowedSni: []string{"example.test"}, RejectEmptySni: true, ProxyAccept: "off", MaxHandshakes: 16, HandshakeTimeoutSeconds: 1}}}}
 	for i, target := range targets {
@@ -77,7 +69,7 @@ func inboundFixture(t *testing.T, root string, targets ...string) (*Engine, *pb.
 		config.Users = append(config.Users, &pb.UserPolicy{Id: id, Enabled: true, QuotaEpoch: 1, Issued: 1 << 20, SpeedBps: 1 << 30, MaxConnections: 10})
 		config.Rules = append(config.Rules, &pb.Rule{Id: id, UserId: id, Protocol: "tcp", Enabled: true, TlsInboundId: 1, SniNames: []string{name}, Targets: []string{target}, ProxyAccept: "off", ProxySend: "off"})
 	}
-	if err = engine.Apply(config); err != nil {
+	if err := engine.applyFixture(config); err != nil {
 		t.Fatal(err)
 	}
 	if engine.syncError != "" {
@@ -122,26 +114,15 @@ func TestTLSInboundUserIsolationPauseAndAccounting(t *testing.T) {
 		t.Fatal("SNI routes did not reach distinct target certificates")
 	}
 	// Transparent forwarding counts the TLS wire bytes, including the handshake.
-	if engine.counters[1].Load() <= 10 || engine.counters[2].Load() <= 12 {
+	if engine.fixtureBytes(1) <= 10 || engine.fixtureBytes(2) <= 12 {
 		t.Fatal("TLS wire bytes not accounted")
 	}
-	engine.mu.Lock()
-	for _, id := range []int64{1, 2} {
-		account := engine.users[id]
-		account.mu.Lock()
-		traffic := account.disk.Traffic
-		account.mu.Unlock()
-		if traffic != engine.counters[id].Load() {
-			engine.mu.Unlock()
-			t.Fatal("per-user counters not isolated")
-		}
-	}
-	engine.mu.Unlock()
+
 	config = proto.Clone(config).(*pb.ControlMessage)
 	config.Revision++
 	config.Rules[0].Enabled = false
 	config.Node.TlsInbounds[0].DefaultRuleId = 2
-	if err = engine.Apply(config); err != nil {
+	if err := engine.applyFixture(config); err != nil {
 		t.Fatal(err)
 	}
 	a.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -157,7 +138,7 @@ func TestTLSInboundUserIsolationPauseAndAccounting(t *testing.T) {
 	config.Revision++
 	config.Rules[0].Enabled = true
 	config.Node.TlsInbounds[0].DefaultRuleId = 0
-	if err = engine.Apply(config); err != nil {
+	if err := engine.applyFixture(config); err != nil {
 		t.Fatal(err)
 	}
 	resumed, err := tls.Dial("tcp", address, clientConfig)
@@ -187,7 +168,7 @@ func TestTLSInboundEndToEndViaTransports(t *testing.T) {
 				exit, _, exitConfig, tunnelRule := h2Fixture(t, target)
 				exitConfig.Node.TunnelProtocol = transport
 				exitConfig.Revision++
-				if err := exit.Apply(exitConfig); err != nil {
+				if err := exit.applyFixture(exitConfig); err != nil {
 					t.Fatal(err)
 				}
 				rule := proto.Clone(tunnelRule).(*pb.Rule)
@@ -201,7 +182,7 @@ func TestTLSInboundEndToEndViaTransports(t *testing.T) {
 				config.Users = []*pb.UserPolicy{{Id: 5, QuotaEpoch: 3, Enabled: true, Issued: 1 << 20, SpeedBps: 1 << 30, MaxConnections: 100}}
 			}
 			config.Revision++
-			if err := engine.Apply(config); err != nil {
+			if err := engine.applyFixture(config); err != nil {
 				t.Fatal(err)
 			}
 			clientConfig.NextProtos = []string{"http/1.1", "h2"}
@@ -233,7 +214,7 @@ func TestTLSInboundRejectsLegacyTerminationConfiguration(t *testing.T) {
 	engine, config, address, clientConfig := inboundFixture(t, root, target)
 	config.Revision++
 	config.Node.TlsInbounds[0].Passthrough = false
-	if err := engine.Apply(config); err != nil {
+	if err := engine.applyFixture(config); err != nil {
 		t.Fatal(err)
 	}
 	if conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", address, clientConfig); err == nil {
@@ -249,7 +230,7 @@ func TestTLSInboundHandshakeLimitRecoversAndProxyTrust(t *testing.T) {
 	config.Node.TlsInbounds[0].ProxyAccept = "auto"
 	config.Node.ProxyTrustedCidrs = []string{"127.0.0.0/8"}
 	config.Revision++
-	if err := engine.Apply(config); err != nil {
+	if err := engine.applyFixture(config); err != nil {
 		t.Fatal(err)
 	}
 	stalled, err := net.Dial("tcp", address)
@@ -302,19 +283,11 @@ func TestTLSInboundHandshakeLimitRecoversAndProxyTrust(t *testing.T) {
 }
 
 func TestACMEHTTPMultiplePortsAreScoped(t *testing.T) {
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	engine, err := NewEngine(state, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
+	engine := NewEngine(10)
 	defer engine.Close()
 	portA, portB := inboundPort(t), inboundPort(t)
 	config := &pb.ControlMessage{Revision: 1, Node: &pb.NodeConfig{Enabled: true, MaxConnections: 10, AcmeHttp: []*pb.ACMEHTTPEndpoint{{Port: portA, Challenges: []*pb.ACMEChallenge{{Domain: "a.example.test", Token: "a", KeyAuthorization: "key-a", Revision: 10, ExpiresUnix: time.Now().Add(time.Minute).Unix()}}}, {Port: portB, Challenges: []*pb.ACMEChallenge{{Domain: "b.example.test", Token: "b", KeyAuthorization: "key-b", Revision: 11, ExpiresUnix: time.Now().Add(time.Minute).Unix()}}}}}}
-	if err = engine.Apply(config); err != nil {
+	if err := engine.applyFixture(config); err != nil {
 		t.Fatal(err)
 	}
 	if engine.acmeAck.Load() != 11 {

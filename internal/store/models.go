@@ -360,7 +360,7 @@ type User struct {
 	SubscriptionManaged    bool               `json:"subscription_managed"`
 	SubscriptionExpiresAt  pgtype.Timestamptz `json:"subscription_expires_at"`
 	NextResetAt            pgtype.Timestamptz `json:"next_reset_at"`
-	ResetAnchorAt          pgtype.Timestamptz `json:"reset_anchor_at"`
+	BillingAnchorAt        pgtype.Timestamptz `json:"billing_anchor_at"`
 	ResetIndex             int32              `json:"reset_index"`
 	QuotaEpoch             int64              `json:"quota_epoch"`
 	SpeedBps               int64              `json:"speed_bps"`
