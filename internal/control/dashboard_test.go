@@ -98,7 +98,7 @@ func TestAdminDashboardAuthorizationMoneyAndDurableTraffic(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tr.Rollback(ctx)
-		if err = acceptProbe(ctx, tr, node, p, at); err != nil {
+		if err = acceptProbe(ctx, tr, node, p, at, 7); err != nil {
 			t.Fatal(err)
 		}
 		if err = tr.Commit(ctx); err != nil {

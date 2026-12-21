@@ -272,6 +272,13 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, api telegram.API, tok
 	case action == "notifications":
 		text = fmt.Sprintf("<b>📬 通知设置</b>\n━━━━━━━━━━━━━━\n已配置 %d 个通知目标\nIP 统计周期：近 %d 天\n\n在面板「系统设置 → Telegram Bot」填写群组或用户的数字 Chat ID。群组只接收通知，管理操作仅限管理员私聊。", len(settings.Telegram.NotificationChatIDs), max(1, settings.Telegram.StatisticsDays))
 		keyboard = telegramHomeKeyboard(settings.PanelURL)
+	case strings.HasPrefix(action, "machines:"):
+		var node int64
+		var page, back int
+		if _, parseErr := fmt.Sscanf(action, "machines:%d:%d:%d", &node, &page, &back); parseErr != nil || node <= 0 || page < 0 || page > 1000000 || back < 0 || back > 1000000 {
+			return api.Answer(ctx, callback, "分页参数无效")
+		}
+		text, keyboard, err = s.telegramMachines(ctx, node, page, back)
 	case strings.HasPrefix(action, "nodes:"):
 		page, parseErr := strconv.Atoi(strings.TrimPrefix(action, "nodes:"))
 		if parseErr != nil || page < 0 || page > 1000000 {
@@ -332,13 +339,17 @@ func (s *Server) telegramNodes(ctx context.Context, page int) (string, *telegram
 	}
 	pages := max(1, (count+1)/2)
 	page = min(page, pages-1)
-	rows, err := s.Pool.Query(ctx, `SELECT n.name,n.enabled,COALESCE(n.last_seen>now()-interval '12 seconds',false),CASE WHEN n.probe_received_at>now()-make_interval(secs=>GREATEST(n.probe_interval_seconds*3,15)) THEN n.probe ELSE NULL END,n.probe_received_at,`+probeNodeColumns+` FROM nodes n `+probeNodeJoins+` ORDER BY n.id LIMIT 2 OFFSET $1`, page*2)
+	rows, err := s.Pool.Query(ctx, `SELECT n.name,n.enabled,COALESCE(n.last_seen>now()-interval '12 seconds',false),live.metrics,live.updated_at,n.id,live.machine_count,`+probeNodeColumns+` FROM nodes n `+probeNodeJoins+` ORDER BY n.id LIMIT 2 OFFSET $1`, page*2)
 	if err != nil {
 		return "", nil, err
 	}
 	defer rows.Close()
+	keyboard := telegramNodesKeyboard(page, pages)
+	var details [][]telegram.Button
 	parts := []string{fmt.Sprintf("<b>📡 节点信息 · %d / %d</b>", page+1, pages)}
 	for rows.Next() {
+		var id int64
+		var machineCount int
 		var name string
 		var enabled, online bool
 		var data []byte
@@ -346,7 +357,7 @@ func (s *Server) telegramNodes(ctx context.Context, page int) (string, *telegram
 		var first, last *time.Time
 		var uptime, todayRX, todayTX, monthRX, monthTX int64
 		var uptimeReady, trafficReady bool
-		if err = rows.Scan(&name, &enabled, &online, &data, &received, &first, &last, &uptime, &uptimeReady, &trafficReady, &todayRX, &todayTX, &monthRX, &monthTX); err != nil {
+		if err = rows.Scan(&name, &enabled, &online, &data, &received, &id, &machineCount, &first, &last, &uptime, &uptimeReady, &trafficReady, &todayRX, &todayTX, &monthRX, &monthTX); err != nil {
 			return "", nil, err
 		}
 		state := "🔴 离线"
@@ -360,7 +371,19 @@ func (s *Server) telegramNodes(ctx context.Context, page int) (string, *telegram
 		if len(data) > 0 {
 			_ = json.Unmarshal(data, &p)
 		}
-		card := "━━━━━━━━━━━━━━\n<b>" + tgText(name) + "</b>  " + state + "\n" + telegramMetrics(p)
+		card := "━━━━━━━━━━━━━━\n<b>" + tgText(name) + "</b>  " + state
+		if machineCount > 1 {
+			card += fmt.Sprintf("\n%d 台在线 · 合计", machineCount)
+			if p != nil && p.NetworkReady {
+				card += fmt.Sprintf("\n网络  ↓ %.2f Mbps  ↑ %.2f Mbps", p.RxMbps, p.TxMbps)
+			}
+			if p != nil && p.ConnectionsReady {
+				card += fmt.Sprintf("\n连接  TCP %d · UDP %d", p.TcpConnections, p.UdpSockets)
+			}
+			details = append(details, []telegram.Button{{Text: fmt.Sprintf("🖥 %.24s · 查看机器", name), Data: fmt.Sprintf("machines:%d:0:%d", id, page)}})
+		} else {
+			card += "\n" + telegramMetrics(p)
+		}
 		if trafficReady {
 			card += fmt.Sprintf("\n今日流量  ↑ %s · ↓ %s\n近 30 天  ↑ %s · ↓ %s", tgBytes(todayTX), tgBytes(todayRX), tgBytes(monthTX), tgBytes(monthRX))
 		} else {
@@ -379,5 +402,49 @@ func (s *Server) telegramNodes(ctx context.Context, page int) (string, *telegram
 		parts = append(parts, "暂无节点")
 	}
 	parts = append(parts, "\n点击按钮获取最新快照")
-	return strings.Join(parts, "\n"), telegramNodesKeyboard(page, pages), rows.Err()
+	keyboard.Rows = append(details, keyboard.Rows...)
+	return strings.Join(parts, "\n"), keyboard, rows.Err()
+}
+
+func (s *Server) telegramMachines(ctx context.Context, node int64, page, back int) (string, *telegram.Keyboard, error) {
+	var name string
+	var raw []byte
+	if err := s.Pool.QueryRow(ctx, `SELECT n.name,live.machines FROM nodes n `+liveProbeJoin+` WHERE n.id=$1`, node).Scan(&name, &raw); err != nil {
+		return "", nil, err
+	}
+	var machines []struct {
+		ID      int64     `json:"id"`
+		Metrics *pb.Probe `json:"metrics"`
+		Updated time.Time `json:"updated_at"`
+		Last    time.Time `json:"last_report_at"`
+	}
+	if err := json.Unmarshal(raw, &machines); err != nil {
+		return "", nil, err
+	}
+	pages := max(1, (len(machines)+1)/2)
+	page = min(page, pages-1)
+	parts := []string{fmt.Sprintf("<b>🖥 %s · %d 台在线 · %d / %d</b>", tgText(name), len(machines), page+1, pages)}
+	for _, m := range machines[page*2 : min(page*2+2, len(machines))] {
+		card := fmt.Sprintf("━━━━━━━━━━━━━━\n<b>机器 #%d</b>\n%s", m.ID, telegramMetrics(m.Metrics))
+		if p := m.Metrics; p != nil && p.UptimeReady {
+			card += "\n已运行  " + tgDuration(p.UptimeSeconds+max(0, int64(time.Since(m.Updated).Seconds())))
+		}
+		parts = append(parts, card+"\n最后上报  "+tgProbeDate(&m.Last))
+	}
+	button := func(label string, i int) telegram.Button {
+		return telegram.Button{Text: label, Data: fmt.Sprintf("machines:%d:%d:%d", node, i, back)}
+	}
+	keyboard := &telegram.Keyboard{}
+	var nav []telegram.Button
+	if page > 0 {
+		nav = append(nav, button("◀ 上一页", page-1))
+	}
+	if page+1 < pages {
+		nav = append(nav, button("下一页 ▶", page+1))
+	}
+	if len(nav) > 0 {
+		keyboard.Rows = append(keyboard.Rows, nav)
+	}
+	keyboard.Rows = append(keyboard.Rows, []telegram.Button{button("🔄 刷新本页", page), {Text: "↩ 节点列表", Data: fmt.Sprintf("nodes:%d", back)}})
+	return strings.Join(parts, "\n"), keyboard, nil
 }

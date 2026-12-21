@@ -27,15 +27,18 @@ func validReportedIP(s string, v6 bool) bool {
 	return err == nil && a.Zone() == "" && a.Is6() == v6 && a.IsGlobalUnicast() && !a.IsPrivate()
 }
 func recordNodeIPs(ctx context.Context, tx pgx.Tx, node, generation, checked int64, v4, v6, state, record string, settings SystemSettings) error {
+	return recordTaskIPs(ctx, tx, node, 0, generation, checked, v4, v6, state, record, settings)
+}
+func recordTaskIPs(ctx context.Context, tx pgx.Tx, node, task, generation, checked int64, v4, v6, state, record string, settings SystemSettings) error {
 	if checked <= 0 || v4 == "" && v6 == "" && state == "off" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, "INSERT INTO node_ip_state(node_id) VALUES($1) ON CONFLICT DO NOTHING", node); err != nil {
+	if _, err := tx.Exec(ctx, "INSERT INTO node_ip_state(node_id,task_id) VALUES($1,$2) ON CONFLICT DO NOTHING", node, task); err != nil {
 		return err
 	}
 	var oldGen, oldChecked int64
 	var old4, old6, oldState string
-	if err := tx.QueryRow(ctx, "SELECT generation,checked_unix,ipv4,ipv6,ddns_state FROM node_ip_state WHERE node_id=$1 FOR UPDATE", node).Scan(&oldGen, &oldChecked, &old4, &old6, &oldState); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT generation,checked_unix,ipv4,ipv6,ddns_state FROM node_ip_state WHERE node_id=$1 AND task_id=$2 FOR UPDATE", node, task).Scan(&oldGen, &oldChecked, &old4, &old6, &oldState); err != nil {
 		return err
 	}
 	if generation == oldGen && checked <= oldChecked {
@@ -58,7 +61,7 @@ func recordNodeIPs(ctx context.Context, tx pgx.Tx, node, generation, checked int
 	} else if oldFailure && state == "ok" {
 		kind = "ddns_recovered"
 	}
-	if _, err := tx.Exec(ctx, "UPDATE node_ip_state SET generation=$2,checked_unix=$3,ipv4=$4,ipv6=$5,ddns_state=$6 WHERE node_id=$1", node, generation, checked, v4, v6, state); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE node_ip_state SET generation=$2,checked_unix=$3,ipv4=$4,ipv6=$5,ddns_state=$6 WHERE node_id=$1 AND task_id=$7", node, generation, checked, v4, v6, state, task); err != nil {
 		return err
 	}
 	if kind == "" {
@@ -85,7 +88,7 @@ func acceptPublicIPReport(ctx context.Context, tx pgx.Tx, node int64, r *pb.Publ
 		return nil
 	}
 	var enabled bool
-	if err := tx.QueryRow(ctx, "SELECT COALESCE((SELECT config->>'enabled'='true' FROM node_ddns WHERE node_id=$1),false)", node).Scan(&enabled); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM node_ddns WHERE node_id=$1 AND config->>'enabled'='true')", node).Scan(&enabled); err != nil {
 		return err
 	}
 	if enabled {

@@ -264,3 +264,59 @@ func TestDDNSRetryDoesNotPublishTransientAddressFailure(t *testing.T) {
 		t.Fatal("retry did not recover", status)
 	}
 }
+
+func TestDDNSIndependentTasks(t *testing.T) {
+	testDDNSAgentTasks(t, false)
+}
+
+func TestDDNSSharedSource(t *testing.T) {
+	testDDNSAgentTasks(t, true)
+}
+
+func testDDNSAgentTasks(t *testing.T, shared bool) {
+	e := NewEngine(0)
+	defer e.Close()
+	e.ddnsClient = func() *ddns.Client {
+		return &ddns.Client{InterfaceIPs: func() ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("10.0.0.3"), netip.MustParseAddr("10.0.0.2")}, nil
+		}}
+	}
+	config := &pb.ControlMessage{Node: defaultNodeConfig()}
+	for i := int64(1); i <= 2; i++ {
+		ordinal := i
+		if shared {
+			ordinal = 1
+		}
+		config.Node.DdnsTasks = append(config.Node.DdnsTasks, &pb.DDNSConfig{TaskId: i, Generation: 1, Enabled: true, Ipv4: true, IpSource: "interface", Selection: "index", Ordinal: int32(ordinal)})
+	}
+	if err := e.Apply(config); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(3 * time.Second); ; {
+		r, _ := e.Report()
+		if len(r.DdnsReports) == 2 {
+			for _, s := range r.DdnsReports {
+				want := fmt.Sprintf("10.0.0.%d", s.TaskId+1)
+				if shared {
+					want = "10.0.0.2"
+				}
+				if s.ObservedIpv4 != want {
+					t.Fatal(s)
+				}
+			}
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("missing reports")
+		}
+		time.Sleep(time.Millisecond * 10)
+	}
+	config.Node.DdnsTasks = config.Node.DdnsTasks[1:]
+	if err := e.Apply(config); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := e.Report()
+	if len(r.DdnsReports) != 1 || r.DdnsReports[0].TaskId != 2 {
+		t.Fatal("unrelated task restarted")
+	}
+}

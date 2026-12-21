@@ -10,6 +10,12 @@ import (
 )
 
 type Config struct {
+	Device           string `json:"device"`
+	Selection        string `json:"selection"`
+	Match            string `json:"match"`
+	Ordinal          int    `json:"ordinal"`
+	IgnoreTemporary  bool   `json:"ignore_temporary"`
+	RecordID         string `json:"record_id"`
 	Enabled          bool   `json:"enabled"`
 	Provider         string `json:"provider"`
 	RecordName       string `json:"record_name"`
@@ -38,7 +44,8 @@ var zoneID = regexp.MustCompile(`^[a-fA-F0-9]{32}$`)
 
 func (c *Config) Normalize() error {
 	c.RecordName = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.RecordName), "."))
-	c.ZoneID = strings.TrimSpace(c.ZoneID)
+	c.ZoneID = strings.ToLower(strings.TrimSpace(c.ZoneID))
+	c.RecordID = strings.ToLower(strings.TrimSpace(c.RecordID))
 	c.Token = strings.TrimSpace(c.Token)
 	d := DefaultConfig()
 	if c.Provider == "" {
@@ -46,6 +53,9 @@ func (c *Config) Normalize() error {
 	}
 	if c.TTL == 0 {
 		c.TTL = d.TTL
+	}
+	if c.IPv4 == c.IPv6 {
+		return errors.New("每条 DDNS 任务只能选择一种记录类型")
 	}
 	if c.Provider != "cloudflare" {
 		return errors.New("目前支持 Cloudflare")
@@ -55,6 +65,9 @@ func (c *Config) Normalize() error {
 	}
 	if c.TTL != 1 && (c.TTL < 60 || c.TTL > 86400) {
 		return errors.New("TTL 须为 1（自动）或 60–86400 秒")
+	}
+	if c.RecordID != "" && (!zoneID.MatchString(c.RecordID) || c.IPv4 == c.IPv6) {
+		return errors.New("指定 Record ID 须填写 32 位十六进制字符并只选择一种地址类型")
 	}
 	if c.ZoneID != "" && !zoneID.MatchString(c.ZoneID) {
 		return errors.New("Zone ID 须为 32 位十六进制字符")
@@ -72,12 +85,57 @@ func (c *Config) Normalize() error {
 }
 
 func (c *Config) NormalizeDiscovery() error {
+	if !c.IPv6 {
+		c.IgnoreTemporary = false
+	}
+	c.Device = strings.TrimSpace(c.Device)
+	c.Match = strings.TrimSpace(c.Match)
+	if len(c.Device) > 64 || strings.ContainsAny(c.Device, "/\x00\r\n") || len(c.Match) > 256 || c.Ordinal < 0 || c.Ordinal > 65535 {
+		return errors.New("网卡或地址选择条件无效")
+	}
+	switch c.Selection {
+	case "", "auto":
+		c.Selection = ""
+		c.Ordinal = 0
+		c.Match = ""
+	case "index":
+		if c.Ordinal < 1 {
+			return errors.New("地址序号从 1 开始")
+		}
+		c.Match = ""
+	case "ip", "cidr":
+		if c.IPv4 == c.IPv6 {
+			return errors.New("指定地址或网段时请只选择一种 IP 类型")
+		}
+		if c.Selection == "ip" {
+			a, err := netip.ParseAddr(c.Match)
+			if err != nil || a.Zone() != "" || a.Is4In6() || a.Is6() != c.IPv6 {
+				return errors.New("源 IP 与记录类型不符")
+			}
+			c.Match = a.String()
+			c.Ordinal = 0
+		} else {
+			p, err := netip.ParsePrefix(c.Match)
+			if err != nil || p.Addr().Is6() != c.IPv6 {
+				return errors.New("网段与记录类型不符")
+			}
+		}
+	case "regex":
+		if _, err := regexp.Compile(c.Match); err != nil || c.Match == "" {
+			return errors.New("地址正则表达式无效")
+		}
+	default:
+		return errors.New("地址选择方式无效")
+	}
 	d := DefaultConfig()
 	if c.IPSource == "" {
 		c.IPSource = d.IPSource
 	}
 	if c.IPSource != IPSourceAPI && c.IPSource != IPSourceInterface {
 		return errors.New("IP 获取方式无效")
+	}
+	if c.IPSource == IPSourceAPI {
+		c.IgnorePrivateIPs = false
 	}
 	if c.IntervalSeconds == 0 {
 		c.IntervalSeconds = d.IntervalSeconds
@@ -92,12 +150,35 @@ func (c *Config) NormalizeDiscovery() error {
 		c.IPv6URL = d.IPv6URL
 	}
 	if c.IPSource == IPSourceAPI {
-		for _, source := range []string{c.IPv4URL, c.IPv6URL} {
+		for _, family := range []struct {
+			enabled bool
+			source  string
+		}{{c.IPv4, c.IPv4URL}, {c.IPv6, c.IPv6URL}} {
+			if !family.enabled {
+				continue
+			}
+			source := family.source
 			u, err := url.Parse(source)
 			if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(source) > 2048 || strings.ContainsAny(source, "\r\n\x00") {
 				return errors.New("IP 获取地址须为 HTTPS URL")
 			}
 		}
+	}
+	return nil
+}
+
+// ValidateSelection applies to new saves and previews. Keep decoding older
+// control messages independently so incompatible selectors cannot stop forwarding.
+func (c Config) ValidateSelection() error {
+	if c.Selection != "ip" {
+		return nil
+	}
+	if c.IPSource == IPSourceInterface {
+		return errors.New("网卡获取不支持指定固定 IP")
+	}
+	a, err := netip.ParseAddr(c.Match)
+	if err != nil || !a.IsGlobalUnicast() {
+		return errors.New("公网查询需要有效的本地单播地址")
 	}
 	return nil
 }
@@ -111,7 +192,9 @@ func (c Config) AllowsAddress(address netip.Addr, v6 bool) bool {
 	if !address.IsGlobalUnicast() && !address.IsLoopback() {
 		return false
 	}
-	return c.IPSource == IPSourceInterface && !c.IgnorePrivateIPs || !isLocalAddress(address)
+	// An explicit local source bypasses the interface filter only. The
+	// address returned by a public discovery API must still be public.
+	return !isLocalAddress(address) || c.IPSource == IPSourceInterface && (!c.IgnorePrivateIPs || c.Selection == "ip" && c.Match == address.String())
 }
 
 var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")

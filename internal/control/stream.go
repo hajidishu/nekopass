@@ -94,6 +94,9 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 			}
 			return status.Error(codes.FailedPrecondition, publicOperationError(e))
 		}
+		if version >= pb.MultiDDNSVersion {
+			result.DdnsPreview = s.Server.ddnsPreviews.exchange(node.ID, report.DdnsPreview)
+		}
 		if report.ProtocolVersion >= pb.RuleDiagnosticVersion {
 			result.RuleDiagnostic = s.Server.diagnostics.exchange(node.ID, result.Revision, report.RuleDiagnostic)
 		}
@@ -348,7 +351,7 @@ func (s *StreamServer) buildControlSnapshot(ctx context.Context, tx pgx.Tx, node
 		return nil, e
 	}
 	if r.Probe != nil && validProbe(r.Probe) {
-		if e = acceptProbe(ctx, tx, nodeID, r.Probe, time.Now()); e != nil {
+		if e = acceptProbe(ctx, tx, nodeID, r.Probe, time.Now(), r.ActiveConnections); e != nil {
 			return nil, e
 		}
 	}
@@ -610,6 +613,15 @@ func (s *StreamServer) buildControlSnapshot(ctx context.Context, tx pgx.Tx, node
 		}
 		if e = acceptRecoveryObservation(ctx, tx, nodeID, r.IpRecoveryStatus); e != nil {
 			return nil, e
+		}
+		if r.ProtocolVersion >= pb.MultiDDNSVersion {
+			for _, report := range r.DdnsReports {
+				if report.GetTaskId() > 0 {
+					if e = acceptDDNSObservation(ctx, tx, nodeID, report); e != nil {
+						return nil, e
+					}
+				}
+			}
 		}
 		if e = acceptDDNSObservation(ctx, tx, nodeID, r.DdnsStatus); e != nil {
 			return nil, e

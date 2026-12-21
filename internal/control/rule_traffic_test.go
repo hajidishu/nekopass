@@ -108,6 +108,16 @@ func TestRuleTrafficUpgradeAndDiskReclamation(t *testing.T) {
  DROP TRIGGER record_usage_period ON users;
  DROP FUNCTION record_usage_period();
  ALTER TABLE users RENAME COLUMN billing_anchor_at TO reset_anchor_at;
+ ALTER TABLE node_probe_counters DROP CONSTRAINT node_probe_counters_pkey, DROP COLUMN machine_id, DROP COLUMN metrics, DROP COLUMN updated_at, DROP COLUMN last_seen, DROP COLUMN active_connections;
+ ALTER TABLE node_probe_counters ADD PRIMARY KEY(node_id);
+ ALTER TABLE node_probe_history DROP COLUMN machine_id;
+ ALTER TABLE node_probe_history ADD PRIMARY KEY(node_id,reported_at);
+ ALTER TABLE node_probe_traffic_hourly DROP COLUMN machine_id;
+ ALTER TABLE node_probe_traffic_hourly ADD PRIMARY KEY(node_id,bucket_at);
+ DROP SEQUENCE node_ddns_task_seq;
+ ALTER TABLE node_ddns_observations DROP CONSTRAINT node_ddns_observations_node_id_task_id_fkey;
+ ALTER TABLE node_ddns DROP COLUMN task_id, ADD PRIMARY KEY(node_id);
+ ALTER TABLE node_ip_state DROP COLUMN task_id, ADD PRIMARY KEY(node_id);
  DROP TABLE incremental_nodes,traffic_reports,billing_routes,usage_periods,incremental_usage,tunnel_handshake_claims,node_ddns_observations;
  ALTER TABLE node_ip_recovery DROP COLUMN observation, DROP COLUMN durable;
  DROP TABLE rule_traffic_retirement,rule_traffic_minute;

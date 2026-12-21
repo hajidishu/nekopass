@@ -2,18 +2,22 @@ import {onBeforeUnmount,reactive,watch} from 'vue'
 import {api,type ProbeHistoryPoint,type ProbeNode} from './api'
 import {mergeProbeHistory,probeSample} from './probe-chart'
 
+export type ProbeView=ProbeNode & {machineID?:number; overview:boolean}
+export function historyKey(node:ProbeView){return node.id+':'+(node.machineID??0)}
+
 // Share all charts and duplicate node-group cards through one bounded cache.
-export function useProbeHistory(source:()=>ProbeNode[]){
- const histories=reactive(new Map<number,ProbeHistoryPoint[]>())
- const errors=reactive(new Map<number,string>())
- const nextFetch=new Map<number,number>(),pending=new Set<number>(),inFlight=new Set<number>(),queue:number[]=[]
- let nodes=new Map<number,ProbeNode>(),active=0,disposed=false
+export function useProbeHistory(source:()=>ProbeView[]){
+ const histories=reactive(new Map<string,ProbeHistoryPoint[]>())
+ const errors=reactive(new Map<string,string>())
+ const nextFetch=new Map<string,number>(),pending=new Set<string>(),inFlight=new Set<string>(),queue:string[]=[]
+ let nodes=new Map<string,ProbeView>(),active=0,disposed=false
  function pump(){
   while(!disposed&&active<4&&queue.length){
    const id=queue.shift()!
-   if(!nodes.has(id)){pending.delete(id);continue}
+   const node=nodes.get(id)
+   if(!node){pending.delete(id);continue}
    active++;inFlight.add(id)
-   void api<ProbeHistoryPoint[]>(`node-status/${id}/history`).then(points=>{
+   void api<ProbeHistoryPoint[]>(`node-status/${node.id}/history${node.machineID?"?machine="+node.machineID:""}`).then(points=>{
     if(disposed||!nodes.has(id))return
     histories.set(id,mergeProbeHistory(points,histories.get(id)||[]));errors.delete(id);nextFetch.set(id,Date.now()+60000)
    }).catch((error:Error)=>{
@@ -23,13 +27,13 @@ export function useProbeHistory(source:()=>ProbeNode[]){
   }
  }
  watch(source,current=>{
-  nodes=new Map(current.map(node=>[node.id,node]))
+  nodes=new Map(current.filter(node=>!node.overview).map(node=>[historyKey(node),node]))
   for(const id of histories.keys())if(!nodes.has(id)){histories.delete(id);errors.delete(id);nextFetch.delete(id)}
   for(let i=queue.length-1;i>=0;i--)if(!nodes.has(queue[i])){pending.delete(queue[i]);queue.splice(i,1)}
-  for(const node of nodes.values()){
-   const sample=probeSample(node),history=histories.get(node.id)||[]
-   histories.set(node.id,sample?mergeProbeHistory(history,[sample]):history)
-   if(Date.now()>=(nextFetch.get(node.id)||0)&&!pending.has(node.id)){pending.add(node.id);queue.push(node.id)}
+  for(const [id,node] of nodes){
+   const sample=probeSample(node),history=histories.get(id)||[]
+   histories.set(id,sample?mergeProbeHistory(history,[sample]):history)
+   if(Date.now()>=(nextFetch.get(id)||0)&&!pending.has(id)){pending.add(id);queue.push(id)}
   }
   pump()
  },{immediate:true})

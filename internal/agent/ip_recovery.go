@@ -59,7 +59,11 @@ func (e *Engine) observeRecovery(ctx context.Context, config *pb.IPRecoveryConfi
 	}
 }
 func (e *Engine) refreshNetworkAddresses() {
-	for _, wake := range []chan struct{}{e.ddnsWake, e.publicIPWake} {
+	wakes := []chan struct{}{e.ddnsWake, e.publicIPWake}
+	for _, task := range e.ddnsTasks {
+		wakes = append(wakes, task.wake)
+	}
+	for _, wake := range wakes {
 		select {
 		case wake <- struct{}{}:
 		default:

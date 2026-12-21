@@ -42,52 +42,54 @@ type Engine struct {
 	diagnosticRevision int64
 	diagnosticRunning  atomic.Bool
 
-	clientTCPBrutal  *clientTCPBrutal
-	brutalBudget     *brutal.Budget
-	mu               sync.Mutex
-	usage            usageQueue
-	replay           handshakereplay.Store
-	users            map[int64]*Account
-	listeners        map[int64]*listener
-	tlsInbounds      map[int64]*tlsInboundListener
-	udpListeners     map[int64]*udpListener
-	udpQueued        atomic.Int64
-	udpNonceMu       sync.Mutex
-	udpNonces        map[string]time.Time
-	nativeUDP        *nativeUDPListener
-	randomUDP        *randomUDPListener
-	revision         int64
-	syncError        string
-	wg               sync.WaitGroup
-	closed           bool
-	maxConnections   atomic.Int64
-	node             atomic.Pointer[pb.NodeConfig]
-	targetPolicy     atomic.Pointer[networkpolicy.Policy]
-	probe            atomic.Pointer[pb.Probe]
-	connections      atomic.Int64
-	tunnel           *tunnelListener
-	tunnelPolicy     atomic.Pointer[tunnelPolicy]
-	egress           *egressManager
-	h2               *h2Transport
-	h3Listener       *h3Listener
-	h2Certificate    atomic.Pointer[tls.Certificate]
-	acmeAck          atomic.Int64
-	challengeServers map[int32]*http.Server
-	ipRecoveryConfig *pb.IPRecoveryConfig
-	ipRecoveryCancel context.CancelFunc
-	ipRecoveryStatus atomic.Pointer[pb.IPRecoveryStatus]
-	ipRecoveryProbe  func(context.Context, string) (bool, error)
-	ddnsWake         chan struct{}
-	publicIPWake     chan struct{}
-	refreshAddresses int64
-	ddnsConfig       *pb.DDNSConfig
-	ddnsCancel       context.CancelFunc
-	ddnsStatus       atomic.Pointer[pb.DDNSStatus]
-	publicIP         atomic.Pointer[pb.PublicIPStatus]
-	publicIPCancel   context.CancelFunc
-	ddnsClient       func() *ddns.Client
-	updateDirectory  string
-	updateStatus     *pb.UpdateStatus
+	clientTCPBrutal    *clientTCPBrutal
+	brutalBudget       *brutal.Budget
+	mu                 sync.Mutex
+	usage              usageQueue
+	replay             handshakereplay.Store
+	users              map[int64]*Account
+	listeners          map[int64]*listener
+	tlsInbounds        map[int64]*tlsInboundListener
+	udpListeners       map[int64]*udpListener
+	udpQueued          atomic.Int64
+	udpNonceMu         sync.Mutex
+	udpNonces          map[string]time.Time
+	nativeUDP          *nativeUDPListener
+	randomUDP          *randomUDPListener
+	revision           int64
+	syncError          string
+	wg                 sync.WaitGroup
+	closed             bool
+	maxConnections     atomic.Int64
+	node               atomic.Pointer[pb.NodeConfig]
+	targetPolicy       atomic.Pointer[networkpolicy.Policy]
+	probe              atomic.Pointer[pb.Probe]
+	connections        atomic.Int64
+	tunnel             *tunnelListener
+	tunnelPolicy       atomic.Pointer[tunnelPolicy]
+	egress             *egressManager
+	h2                 *h2Transport
+	h3Listener         *h3Listener
+	h2Certificate      atomic.Pointer[tls.Certificate]
+	acmeAck            atomic.Int64
+	challengeServers   map[int32]*http.Server
+	ipRecoveryConfig   *pb.IPRecoveryConfig
+	ipRecoveryCancel   context.CancelFunc
+	ipRecoveryStatus   atomic.Pointer[pb.IPRecoveryStatus]
+	ipRecoveryProbe    func(context.Context, string) (bool, error)
+	ddnsTasks          map[int64]*ddnsTask
+	ddnsPreviewRunning atomic.Bool
+	ddnsWake           chan struct{}
+	publicIPWake       chan struct{}
+	refreshAddresses   int64
+	ddnsConfig         *pb.DDNSConfig
+	ddnsCancel         context.CancelFunc
+	ddnsStatus         atomic.Pointer[pb.DDNSStatus]
+	publicIP           atomic.Pointer[pb.PublicIPStatus]
+	publicIPCancel     context.CancelFunc
+	ddnsClient         func() *ddns.Client
+	updateDirectory    string
+	updateStatus       *pb.UpdateStatus
 }
 
 var buffers = sync.Pool{New: func() any { b := make([]byte, BufferSize); return &b }}
@@ -149,7 +151,8 @@ func (e *Engine) applyForwarding(c *pb.ControlMessage) error {
 		e.maxConnections.Store(c.Node.MaxConnections)
 		e.configureIPRecovery(c.Node.IpRecovery)
 		e.configureDDNS(c.Node.Ddns)
-		e.configurePublicIP(c.Node.ReportPublicIp && (c.Node.Ddns == nil || !c.Node.Ddns.Enabled))
+		e.configureTasks(c.Node.DdnsTasks)
+		e.configurePublicIP(c.Node.ReportPublicIp && !c.Node.Ddns.GetEnabled() && len(e.ddnsTasks) == 0)
 		if c.Node.RefreshAddressesUnix > e.refreshAddresses {
 			if e.refreshAddresses != 0 || time.Now().Unix()-c.Node.RefreshAddressesUnix < 60 {
 				e.refreshNetworkAddresses()
@@ -159,6 +162,7 @@ func (e *Engine) applyForwarding(c *pb.ControlMessage) error {
 	} else {
 		e.configureIPRecovery(nil)
 		e.configureDDNS(nil)
+		e.configureTasks(nil)
 		e.configurePublicIP(false)
 	}
 
@@ -492,6 +496,11 @@ func (e *Engine) Report() (*pb.AgentMessage, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r := &pb.AgentMessage{ProtocolVersion: pb.CurrentVersion, AgentVersion: release.Version, UpdateSupported: e.updateDirectory != "", UpdateStatus: e.readUpdateStatus(), AcmeAck: e.acmeAck.Load(), Probe: e.probe.Load(), AppliedRevision: e.revision, Error: e.syncError, ActiveConnections: e.connections.Load(), DdnsStatus: e.ddnsStatus.Load(), PublicIp: e.publicIP.Load(), IpRecoveryStatus: e.ipRecoveryStatus.Load()}
+	for _, t := range e.ddnsTasks {
+		if t.status != nil {
+			r.DdnsReports = append(r.DdnsReports, t.status)
+		}
+	}
 	return r, nil
 }
 func (e *Engine) Close() {
@@ -509,6 +518,7 @@ func (e *Engine) Close() {
 		e.publicIPCancel()
 		e.publicIPCancel = nil
 	}
+	e.configureTasks(nil)
 	if e.ddnsCancel != nil {
 		e.ddnsCancel()
 		e.ddnsCancel = nil

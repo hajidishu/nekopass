@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Nekopass API
-  version: 0.20.6
+  version: 0.20.7
   description: HTTP backend; optional HTTPS termination at a trusted reverse proxy. Administrator-created accounts or optional email-verified registration. JSON requests, same-origin browser access. Byte counters combine both TCP directions once.
 servers:
   - url: /api/v1
@@ -414,7 +414,7 @@ paths:
     get:
       summary: Administrator only; node DDNS settings and latest synchronization status
       responses:
-        '200': {description: 'node_id, node_name, protocol_version, online, config (including API token), generation, status and status_received_at. Never exposed to user APIs or other nodes.'}
+        '200': {description: 'node_id, node_name, protocol_version, online and tasks with task_id, config (including API token), generation, status and status_received_at. Legacy task zero is also returned at the top level. Never exposed to user APIs or other nodes.'}
         '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
     put:
@@ -438,14 +438,61 @@ paths:
                 ipv4_url: {type: string, default: 'https://api.ipify.org'}
                 ipv6_url: {type: string, default: 'https://api6.ipify.org'}
                 ip_source: {type: string, enum: [api, interface], default: api, description: Interface discovery requires Agent protocol 30 or newer}
-                ignore_private_ips: {type: boolean, default: true, description: Only used for interface discovery; when false private and loopback addresses are eligible}
-                use_for_ingress: {type: boolean, default: true}
-                use_for_egress: {type: boolean, default: true}
+                ignore_private_ips: {type: boolean, default: true, description: Only for interface discovery. Private addresses retain their ordinal.}
+                device: {type: string}
+                selection: {type: string, description: "ip is valid only for public API discovery. Select exactly one of ipv4 and ipv6.", enum: ['', auto, ip, index, cidr, regex]}
+                match: {type: string, maxLength: 256}
+                ordinal: {type: integer, minimum: 0, maximum: 65535}
+                ignore_temporary: {type: boolean}
+                record_id: {type: string}
       responses:
-        '200': {description: 'generation; state pending until Agent protocol 8 or newer reports. Enabled address binding replaces selected node addresses with record_name. Disabling preserves records and node addresses.'}
+        '200': {description: 'Legacy task zero saved. Node addresses are unchanged.'}
         '400': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
         '409': {description: Upgrade the agent before enabling interface discovery}
+    post:
+      summary: Create DDNS task (administrator)
+      requestBody:
+        $ref: '#/paths/~1admin~1nodes~1{id}~1ddns/put/requestBody'
+      responses:
+        '200': {description: New task_id and generation}
+  /admin/nodes/{id}/ddns/{task}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+      - {name: task, in: path, required: true, schema: {type: integer, minimum: 0}}
+    put:
+      summary: Update DDNS task (administrator)
+      requestBody:
+        $ref: '#/paths/~1admin~1nodes~1{id}~1ddns/put/requestBody'
+      responses:
+        '200': {description: Saved task_id and generation}
+    delete:
+      summary: Delete task without removing DNS records (administrator)
+      responses:
+        '200': {description: Deleted}
+  /admin/nodes/{id}/ddns/{task}/run:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+      - {name: task, in: path, required: true, schema: {type: integer, minimum: 0}}
+    post:
+      summary: Request an immediate check of one enabled task (administrator)
+      responses:
+        '200': {description: Scheduled}
+  /admin/nodes/{id}/ddns/preview:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      summary: List interfaces or test discovery without DNS writes (administrator)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                config: {type: object, description: Supply one address family or omit config to list interfaces}
+      responses:
+        '200': {description: Addresses or discovery result}
   /admin/nodes/{id}/ddns/run:
     parameters:
       - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
@@ -1148,10 +1195,22 @@ paths:
                     traffic_30d_rx_bytes: {type: integer, format: int64}
                     traffic_30d_tx_bytes: {type: integer, format: int64, description: UTC+8 calendar days including today; machine-interface traffic independent of user billing}
                     metrics: {$ref: '#/components/schemas/Probe'}
+                    machines:
+                      type: array
+                      description: Live machines. With multiple machines the node metrics contain network and socket totals only.
+                      items:
+                        type: object
+                        properties:
+                          id: {type: integer, format: int64, description: Public machine number for this boot}
+                          updated_at: {type: string, format: date-time}
+                          last_report_at: {type: string, format: date-time}
+                          metrics: {$ref: '#/components/schemas/Probe'}
   /node-status/{id}/history:
     parameters:
       - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
     get:
+      parameters:
+        - {name: machine, in: query, schema: {type: integer, format: int64, minimum: 1}, description: Machine number from node-status. Defaults to the latest sample's machine.}
       summary: Recent probe history for a node authorized to the current user
       responses:
         '200':

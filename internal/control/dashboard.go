@@ -17,7 +17,7 @@ type dashboardHour struct {
 	RX, TX, ObservedNS int64
 }
 
-// Hourly rates retain at most 48 buckets per node. Missing periods stay missing;
+// Hourly rates retain at most 48 buckets per machine. Missing periods stay missing;
 // old daily totals are never expanded into an invented hourly traffic pattern.
 func splitDashboardHours(start, end time.Time, rx, tx int64) []dashboardHour {
 	if !end.After(start) {
@@ -77,12 +77,15 @@ type dashboardTrafficPoint struct {
 	TX *float64 `json:"tx"`
 }
 type dashboardNode struct {
-	ID      int64               `json:"id"`
-	Name    string              `json:"name"`
-	Enabled bool                `json:"enabled"`
-	Online  bool                `json:"online"`
-	Metrics *pb.Probe           `json:"metrics"`
-	History []probeHistoryPoint `json:"history"`
+	PeakCPU      *float64            `json:"peak_cpu,omitempty"`
+	PeakMemory   *float64            `json:"peak_memory,omitempty"`
+	MachineCount int                 `json:"machine_count"`
+	ID           int64               `json:"id"`
+	Name         string              `json:"name"`
+	Enabled      bool                `json:"enabled"`
+	Online       bool                `json:"online"`
+	Metrics      *pb.Probe           `json:"metrics"`
+	History      []probeHistoryPoint `json:"history"`
 }
 type dashboardOrder struct {
 	ID       int64     `json:"id"`
@@ -106,7 +109,7 @@ type dashboardResponse struct {
 	Host      *pb.Probe               `json:"host"`
 }
 
-func dashboardPublicProbe(p *pb.Probe) *pb.Probe {
+func publicProbe(p *pb.Probe) *pb.Probe {
 	if p == nil || !validProbe(p) {
 		return nil
 	}
@@ -140,21 +143,21 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	local := now.In(probeLocation)
 	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, probeLocation)
-	out := dashboardResponse{Generated: now, Timezone: "Asia/Shanghai", Range: period, Unit: "mbps", Traffic: []dashboardTrafficPoint{}, Nodes: []dashboardNode{}, Orders: []dashboardOrder{}, Host: dashboardPublicProbe(s.panelProbe.Load())}
+	out := dashboardResponse{Generated: now, Timezone: "Asia/Shanghai", Range: period, Unit: "mbps", Traffic: []dashboardTrafficPoint{}, Nodes: []dashboardNode{}, Orders: []dashboardOrder{}, Host: publicProbe(s.panelProbe.Load())}
 	v := &out.Stats
 	err = tx.QueryRow(ctx, `SELECT
  (SELECT count(*) FROM users),(SELECT count(*) FROM users WHERE created_at>=$2 AND created_at<=$1),
  (SELECT count(*) FROM nodes),(SELECT count(*) FROM nodes WHERE enabled),
  (SELECT count(*) FROM nodes WHERE enabled AND last_seen>$1::timestamptz-interval '12 seconds'),
  (SELECT count(*) FROM nodes WHERE enabled AND (last_seen IS NULL OR last_seen<=$1::timestamptz-interval '12 seconds')),
- (SELECT count(*) FROM rules),COALESCE((SELECT LEAST(COALESCE(sum(active_connections)::numeric,0),9223372036854775807)::bigint FROM nodes WHERE enabled AND last_seen>$1::timestamptz-interval '12 seconds'),0),
+ (SELECT count(*) FROM rules),COALESCE((SELECT LEAST(COALESCE(sum(COALESCE((SELECT sum(c.active_connections) FROM node_probe_counters c WHERE c.node_id=n.id AND c.last_seen>$1::timestamptz-interval '12 seconds'),n.active_connections))::numeric,0),9223372036854775807)::bigint FROM nodes n WHERE enabled AND last_seen>$1::timestamptz-interval '12 seconds'),0),
  COALESCE((SELECT LEAST(COALESCE(sum(amount_cents)::numeric,0),9223372036854775807)::bigint FROM shop_orders WHERE kind='recharge' AND status='paid' AND paid_at>=$2 AND paid_at<=$1),0),
  (SELECT count(*) FROM shop_orders WHERE kind='recharge' AND status='paid' AND paid_at>=$2 AND paid_at<=$1),
  (SELECT count(*) FROM tickets WHERE status='waiting_staff'),(SELECT count(*) FROM tickets WHERE status='waiting_staff' AND priority='high'),
  (SELECT count(*) FROM tickets WHERE status='waiting_staff' AND priority='medium'),(SELECT count(*) FROM tickets WHERE status='waiting_staff' AND priority='low'),
  COALESCE((SELECT LEAST(COALESCE(sum(rx_bytes)::numeric,0),9223372036854775807)::bigint FROM node_probe_traffic_daily WHERE day=$3::date),0),
  COALESCE((SELECT LEAST(COALESCE(sum(tx_bytes)::numeric,0),9223372036854775807)::bigint FROM node_probe_traffic_daily WHERE day=$3::date),0),
- EXISTS(SELECT 1 FROM node_probe_counters)`, now, day, day.Format("2006-01-02")).Scan(&v.Users, &v.NewUsers, &v.Nodes, &v.EnabledNodes, &v.OnlineNodes, &v.OfflineNodes, &v.Rules, &v.Connections, &v.RechargeCents, &v.RechargeOrders, &v.WaitingTickets, &v.HighTickets, &v.MediumTickets, &v.LowTickets, &v.TodayRX, &v.TodayTX, &v.TrafficReady)
+ EXISTS(SELECT 1 FROM node_probe_counters WHERE counters<>'{}'::jsonb)`, now, day, day.Format("2006-01-02")).Scan(&v.Users, &v.NewUsers, &v.Nodes, &v.EnabledNodes, &v.OnlineNodes, &v.OfflineNodes, &v.Rules, &v.Connections, &v.RechargeCents, &v.RechargeOrders, &v.WaitingTickets, &v.HighTickets, &v.MediumTickets, &v.LowTickets, &v.TodayRX, &v.TodayTX, &v.TrafficReady)
 	if err != nil {
 		s.dbError(w, err)
 		return
@@ -191,9 +194,9 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, err)
 		return
 	}
-	rows, err = tx.Query(ctx, `SELECT n.id,n.name,n.enabled,COALESCE(n.enabled AND n.last_seen>$1::timestamptz-interval '12 seconds',false),n.probe,n.probe_received_at,n.probe_interval_seconds,COALESCE(h.history,'[]'::jsonb)
- FROM (SELECT * FROM nodes ORDER BY (enabled AND (last_seen IS NULL OR last_seen<=$1::timestamptz-interval '12 seconds')) DESC,enabled DESC,name,id LIMIT 5) n
- LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('at',floor(extract(epoch FROM reported_at))::bigint,'cpu',cpu_percent,'memory',memory_percent,'disk',disk_percent,'disk_read',disk_read_bytes_per_second,'disk_write',disk_write_bytes_per_second) ORDER BY reported_at) AS history FROM (SELECT * FROM node_probe_history WHERE node_id=n.id AND reported_at>$1::timestamptz-interval '10 minutes' ORDER BY reported_at DESC LIMIT 24) p) h ON true
+	rows, err = tx.Query(ctx, `SELECT n.id,n.name,n.enabled,COALESCE(n.enabled AND n.last_seen>$1::timestamptz-interval '12 seconds',false),live.metrics,live.machine_count,live.peak_cpu,live.peak_memory,COALESCE(h.history,'[]'::jsonb)
+ FROM (SELECT * FROM nodes ORDER BY (enabled AND (last_seen IS NULL OR last_seen<=$1::timestamptz-interval '12 seconds')) DESC,enabled DESC,name,id LIMIT 5) n `+liveProbeJoin+`
+ LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('at',floor(extract(epoch FROM reported_at))::bigint,'cpu',cpu_percent,'memory',memory_percent,'disk',disk_percent,'disk_read',disk_read_bytes_per_second,'disk_write',disk_write_bytes_per_second) ORDER BY reported_at) AS history FROM (SELECT * FROM node_probe_history WHERE node_id=n.id AND machine_id=live.single_id AND reported_at>$1::timestamptz-interval '10 minutes' ORDER BY reported_at DESC LIMIT 24) p) h ON true
  ORDER BY (n.enabled AND (n.last_seen IS NULL OR n.last_seen<=$1::timestamptz-interval '12 seconds')) DESC,n.enabled DESC,n.name,n.id`, now)
 	if err != nil {
 		s.dbError(w, err)
@@ -202,18 +205,19 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var n dashboardNode
 		var raw, history []byte
-		var received *time.Time
-		var interval int
-		if err = rows.Scan(&n.ID, &n.Name, &n.Enabled, &n.Online, &raw, &received, &interval, &history); err != nil {
+		if err = rows.Scan(&n.ID, &n.Name, &n.Enabled, &n.Online, &raw, &n.MachineCount, &n.PeakCPU, &n.PeakMemory, &history); err != nil {
 			rows.Close()
 			s.dbError(w, err)
 			return
 		}
 		n.History = []probeHistoryPoint{}
-		if n.Online {
+		if !n.Online {
+			n.PeakCPU = nil
+			n.PeakMemory = nil
+		} else {
 			var p pb.Probe
-			if received != nil && !received.After(now) && now.Sub(*received) <= time.Duration(max(20, interval*2))*time.Second && json.Unmarshal(raw, &p) == nil {
-				n.Metrics = dashboardPublicProbe(&p)
+			if json.Unmarshal(raw, &p) == nil {
+				n.Metrics = publicProbe(&p)
 			}
 			if err = json.Unmarshal(history, &n.History); err != nil {
 				rows.Close()

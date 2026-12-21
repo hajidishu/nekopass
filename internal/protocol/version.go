@@ -1,7 +1,8 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = IncrementalUsageVersion
+const CurrentVersion int32 = MultiDDNSVersion
+const MultiDDNSVersion int32 = 40
 
 const IncrementalUsageVersion int32 = 39
 const MaxTrafficDeltas = 4096

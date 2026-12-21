@@ -18,7 +18,7 @@ func acceptDDNSObservation(ctx context.Context, tx pgx.Tx, node int64, report *p
 		return nil
 	}
 	var raw []byte
-	err := tx.QueryRow(ctx, "SELECT config FROM node_ddns WHERE node_id=$1 AND generation=$2", node, report.Generation).Scan(&raw)
+	err := tx.QueryRow(ctx, "SELECT config FROM node_ddns WHERE node_id=$1 AND generation=$2 AND task_id=$3", node, report.Generation, report.TaskId).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -33,7 +33,7 @@ func acceptDDNSObservation(ctx context.Context, tx pgx.Tx, node int64, report *p
 		return nil
 	}
 	observation := &pb.DDNSStatus{
-		Generation: report.Generation, CheckedUnix: report.CheckedUnix,
+		TaskId: report.TaskId, Generation: report.Generation, CheckedUnix: report.CheckedUnix,
 		ObservedIpv4: report.ObservedIpv4, ObservedIpv6: report.ObservedIpv6,
 		Error: truncate(report.Error, 500),
 	}
@@ -41,11 +41,11 @@ func acceptDDNSObservation(ctx context.Context, tx pgx.Tx, node int64, report *p
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO node_ddns_observations(node_id,generation,checked_unix,observation)
- VALUES($1,$2,$3,$4) ON CONFLICT(node_id) DO UPDATE SET generation=excluded.generation,checked_unix=excluded.checked_unix,
+	_, err = tx.Exec(ctx, `INSERT INTO node_ddns_observations(node_id,generation,checked_unix,observation,task_id)
+ VALUES($1,$2,$3,$4,$5) ON CONFLICT(node_id,task_id) DO UPDATE SET generation=excluded.generation,checked_unix=excluded.checked_unix,
  observation=excluded.observation,next_attempt_at=now()
  WHERE (node_ddns_observations.generation,node_ddns_observations.checked_unix)<(excluded.generation,excluded.checked_unix)`,
-		node, observation.Generation, observation.CheckedUnix, data)
+		node, observation.Generation, observation.CheckedUnix, data, report.TaskId)
 	return err
 }
 
@@ -79,11 +79,11 @@ func (s *Server) reconcileDDNS(parent context.Context, client *ddns.Client) erro
 	var claimedUntil time.Time
 	var config, observation, previous []byte
 	err := s.Pool.QueryRow(ctx, `WITH next AS (
- SELECT o.node_id FROM node_ddns_observations o JOIN node_ddns d USING(node_id)
+ SELECT o.node_id,o.task_id FROM node_ddns_observations o JOIN node_ddns d USING(node_id,task_id)
  WHERE o.generation=d.generation AND o.next_attempt_at<=now() AND o.working_until<=now() AND d.config->>'enabled'='true'
  ORDER BY o.next_attempt_at,o.node_id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
  ) UPDATE node_ddns_observations o SET working_until=now()+interval '2 minutes'
- FROM next,node_ddns d WHERE o.node_id=next.node_id AND d.node_id=o.node_id
+ FROM next,node_ddns d WHERE o.node_id=next.node_id AND o.task_id=next.task_id AND d.task_id=o.task_id AND d.node_id=o.node_id
  RETURNING o.node_id,d.config,o.observation,d.status,o.working_until`).Scan(&node, &config, &observation, &previous, &claimedUntil)
 	if err != nil {
 		return err
@@ -148,7 +148,7 @@ func (s *Server) reconcileDDNS(parent context.Context, client *ddns.Client) erro
 	// A newer observation can arrive during the Cloudflare request.
 	if _, err = tx.Exec(ctx, `UPDATE node_ddns_observations SET working_until='-infinity',
  next_attempt_at=CASE WHEN generation=$2 AND checked_unix=$3 THEN 'infinity'::timestamptz ELSE next_attempt_at END
- WHERE node_id=$1 AND working_until=$4`, node, report.Generation, report.CheckedUnix, claimedUntil); err != nil {
+ WHERE node_id=$1 AND working_until=$4 AND task_id=$5`, node, report.Generation, report.CheckedUnix, claimedUntil, report.TaskId); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

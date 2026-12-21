@@ -24,12 +24,18 @@ type Client struct {
 	InterfaceIPs func() ([]netip.Addr, error)
 }
 
-func NewClient() *Client {
+func NewClient() *Client { return newBoundClient(nil) }
+func newBoundClient(local *net.TCPAddr) *Client {
 	client := func(family string) *http.Client {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.Proxy = nil
 		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 		transport.DialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
+			if family != "tcp" && local != nil {
+				d := *dialer
+				d.LocalAddr = local
+				return d.DialContext(ctx, family, address)
+			}
 			return dialer.DialContext(ctx, family, address)
 		}
 		return &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -178,7 +184,7 @@ func (c *Client) Zone(ctx context.Context, cfg Config) (string, error) {
 
 func (c *Client) Sync(ctx context.Context, cfg Config, zone, kind, address string) (bool, error) {
 	query := url.Values{"type": {kind}, "name": {cfg.RecordName}, "per_page": {"100"}}
-	var records []struct {
+	type dnsRecord struct {
 		ID      string `json:"id"`
 		Name    string `json:"name"`
 		Type    string `json:"type"`
@@ -186,7 +192,20 @@ func (c *Client) Sync(ctx context.Context, cfg Config, zone, kind, address strin
 		TTL     int    `json:"ttl"`
 		Proxied bool   `json:"proxied"`
 	}
-	if err := c.request(ctx, "GET", "/zones/"+zone+"/dns_records?"+query.Encode(), cfg.Token, nil, &records); err != nil {
+	var records []dnsRecord
+	if cfg.RecordID != "" {
+		if !zoneID.MatchString(cfg.RecordID) {
+			return false, errors.New("Record ID 无效")
+		}
+		var bound dnsRecord
+		if err := c.request(ctx, "GET", "/zones/"+zone+"/dns_records/"+cfg.RecordID, cfg.Token, nil, &bound); err != nil {
+			return false, err
+		}
+		if !strings.EqualFold(bound.ID, cfg.RecordID) {
+			return false, errors.New("未找到指定的 Record ID")
+		}
+		records = []dnsRecord{bound}
+	} else if err := c.request(ctx, "GET", "/zones/"+zone+"/dns_records?"+query.Encode(), cfg.Token, nil, &records); err != nil {
 		return false, err
 	}
 	if len(records) > 1 {

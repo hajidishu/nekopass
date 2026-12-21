@@ -51,6 +51,8 @@ message AgentMessage {
  PublicIPStatus public_ip = 16;
  IPRecoveryStatus ip_recovery_status = 17;
  RuleDiagnosticResult rule_diagnostic = 18;
+ repeated DDNSStatus ddns_reports = 19;
+ DDNSPreviewResult ddns_preview = 20;
 }
 message PublicIPStatus {
  string ipv4 = 1;
@@ -159,6 +161,7 @@ message ControlMessage {
   string control_endpoint = 9;
   StateRestore state_restore = 10;
   RuleDiagnosticTask rule_diagnostic = 11;
+  DDNSPreview ddns_preview = 12;
 }
 
 enum DiagnosticStatus {
@@ -242,6 +245,7 @@ message NodeConfig {
  string tunnel_protocol = 15;
  TLSServerConfig tls = 16;
  DDNSConfig ddns = 17;
+ repeated DDNSConfig ddns_tasks = 100;
  repeated string proxy_trusted_cidrs = 18;
  repeated string target_deny_cidrs = 19;
  bool security_configured = 20;
@@ -310,6 +314,23 @@ message DDNSConfig {
  string ipv6_url = 12;
  string ip_source = 13;
  bool ignore_private_ips = 14;
+ int64 task_id = 15;
+ string device = 16;
+ string selection = 17;
+ string match = 18;
+ int32 ordinal = 19;
+ bool ignore_temporary = 20;
+}
+message DDNSPreview { string id = 1; DDNSConfig config = 2; }
+message DDNSAddress { string device = 1; string ip = 2; bool temporary = 3; }
+message DDNSPreviewResult {
+ string id = 1;
+ repeated DDNSAddress addresses = 2;
+ string local_ip = 3;
+ string ip = 4;
+ string device = 5;
+ string error = 6;
+ int64 elapsed_ms = 7;
 }
 message DDNSStatus {
  int64 generation = 1;
@@ -321,6 +342,7 @@ message DDNSStatus {
  string error = 7;
  string observed_ipv4 = 8;
  string observed_ipv6 = 9;
+ int64 task_id = 10;
 }
 
 message RandomConfig { string cipher = 1; string key = 2; }

@@ -28,3 +28,24 @@ func TestConfigValidation(t *testing.T) {
 		t.Fatal("disabled initial config rejected")
 	}
 }
+
+func TestDDNSOnlyChecksActiveFamily(t *testing.T) {
+	c := DefaultConfig()
+	c.IPv6URL = "hidden"
+	if err := c.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	c.IPv6 = true
+	if c.Normalize() == nil {
+		t.Fatal("dual-stack task should not be saved")
+	}
+	c.IPv4 = false
+	if c.Normalize() == nil {
+		t.Fatal("invalid active IPv6 URL")
+	}
+	c.IPv4URL = "hidden"
+	c.IPv6URL = "https://example.test/"
+	if err := c.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+}

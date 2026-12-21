@@ -72,6 +72,10 @@ func runSession(parent context.Context, e *Engine, client pb.ControlClient, serv
 	if err != nil {
 		return err
 	}
+	// Each stream exchange acknowledges the previous observations. On reconnect
+	// the first report includes all current samples, including any missed reply.
+	var sent map[int64]*pb.DDNSStatus
+	previews := make(chan *pb.DDNSPreviewResult, 1)
 	diagnostics := make(chan *pb.RuleDiagnosticResult, 1)
 	for {
 		report, err := e.Report()
@@ -81,6 +85,22 @@ func runSession(parent context.Context, e *Engine, client pb.ControlClient, serv
 		select {
 		case report.RuleDiagnostic = <-diagnostics:
 		default:
+		}
+		select {
+		case report.DdnsPreview = <-previews:
+		default:
+		}
+		if len(report.DdnsReports) > 0 || len(sent) > 0 {
+			next := make(map[int64]*pb.DDNSStatus, len(report.DdnsReports))
+			changed := report.DdnsReports[:0]
+			for _, s := range report.DdnsReports {
+				next[s.TaskId] = s
+				if sent[s.TaskId] != s {
+					changed = append(changed, s)
+				}
+			}
+			report.DdnsReports = changed
+			sent = next
 		}
 		// Cancel an unresponsive stream rather than trusting TCP keepalive indefinitely.
 		watchdog := time.AfterFunc(8*time.Second, cancel)
@@ -95,6 +115,9 @@ func runSession(parent context.Context, e *Engine, client pb.ControlClient, serv
 		}
 		if err = e.Apply(config); err != nil {
 			return err
+		}
+		if task := config.DdnsPreview; task != nil {
+			e.previewDDNS(ctx, task, previews)
 		}
 		if task := config.RuleDiagnostic; task != nil {
 			e.startRuleDiagnostic(ctx, task, server, diagnostics)
