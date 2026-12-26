@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import PageShell from '../PageShell.vue'
 import { usePage } from '../page'
 import { api } from '../api'
-type Config={device:string;selection:string;match:string;ordinal:number;ignore_temporary:boolean;record_id:string;enabled:boolean;provider:string;record_name:string;zone_id:string;token:string;ipv4:boolean;ipv6:boolean;interval_seconds:number;ttl:number;ipv4_url:string;ipv6_url:string;ip_source:'api'|'interface';ignore_private_ips:boolean}
+type Config={device:string;selection:string;match:string;ordinal:number;ignore_temporary:boolean;record_id:string;enabled:boolean;provider:string;record_name:string;zone_id:string;token:string;ipv4:boolean;ipv6:boolean;interval_seconds:number;ttl:number;ipv4_url:string;ipv6_url:string;ip_source:'api'|'interface'|'recovery';ignore_private_ips:boolean}
 type Status={generation?:number;state?:string;ipv4?:string;ipv6?:string;checked_unix?:number;updated_unix?:number;error?:string}
 type Task={task_id:number;config:Config;generation:number;status:Status}
 type Details={node_name:string;protocol_version:number;online:boolean;tasks:Task[]}
@@ -39,9 +39,10 @@ const mode=computed({
 })
 const showDevice=computed(()=>!isAPI.value||!!mode.value&&mode.value!=='ip')
 function changeSource(){
+ if(form.ip_source!=='recovery'&&!addresses.value.length)refreshAddresses()
  form.selection=''
  boundDevice.value=false
- form.device=isAPI.value?'':'*'
+ form.device=form.ip_source==='interface'?'*':''
  changeSelection()
 }
 const devices=computed(()=>[...new Set(addresses.value.map(a=>a.device))])
@@ -91,13 +92,13 @@ function open(t?:Task){
  Object.assign(form,defaults(),t?.config)
  form.ordinal ||= 1
  boundDevice.value=isAPI.value&&!form.selection&&!!form.device
- if(!isAPI.value&&!form.device)form.device='*'
+ if(form.ip_source==='interface'&&!form.device)form.device='*'
  if(isAPI.value)form.ignore_private_ips=true
  if(isAPI.value&&form.selection==='ip')form.device=''
  show.value=true
  preview.value=[]
  addresses.value=[]
- refreshAddresses()
+ if(form.ip_source!=='recovery')refreshAddresses()
 }
 function refreshAddresses(){
  if(supported.value&&!fetching.value){
@@ -145,7 +146,7 @@ async function remove(t:Task){
    <el-alert v-if="data.protocol_version<40" type="warning" title="请先升级节点端以使用多 IP DDNS 和地址测试。" :closable="false"/>
    <el-table :data="data.tasks" row-key="task_id" empty-text="暂无 DDNS 任务">
     <el-table-column label="域名" min-width="185"><template #default="{row}"><strong>{{row.config.record_name||'未配置'}}</strong><div class="field-tip">{{[row.config.ipv4?'A':'',row.config.ipv6?'AAAA':''].filter(Boolean).join(' / ')}}</div></template></el-table-column>
-    <el-table-column label="地址来源" min-width="160"><template #default="{row}">{{row.config.ip_source==='interface'?'网卡':'公网 API'}} · {{row.config.device==='*'?'全部网卡':row.config.device||(row.config.selection==='ip'?'指定 IP':row.config.ip_source==='api'?'系统默认':'全部网卡')}}<div class="field-tip">{{row.config.match}} {{row.config.ordinal?'第 '+row.config.ordinal+' 个':''}}</div></template></el-table-column>
+    <el-table-column label="地址来源" min-width="160"><template #default="{row}"><span v-if="row.config.ip_source==='recovery'">跟随自动换 IP</span><span v-else>{{row.config.ip_source==='interface'?'网卡':'公网 API'}} · {{row.config.device==='*'?'全部网卡':row.config.device||(row.config.selection==='ip'?'指定 IP':row.config.ip_source==='api'?'系统默认':'全部网卡')}}</span><div class="field-tip">{{row.config.match}} {{row.config.ordinal?'第 '+row.config.ordinal+' 个':''}}</div></template></el-table-column>
     <el-table-column label="已同步 IP" min-width="170"><template #default="{row}">{{[row.status.ipv4,row.status.ipv6].filter(Boolean).join(' / ')||'—'}}</template></el-table-column>
     <el-table-column label="状态" min-width="140"><template #default="{row}"><el-tag :type="row.status.state==='ok'?'success':row.status.error?'warning':'info'">{{states[row.status.state]||'待检查'}}</el-tag><div v-if="row.status.error" class="danger">{{row.status.error}}</div></template></el-table-column>
     <el-table-column label="最近检查 / 变更" min-width="176"><template #default="{row}">{{time(row.status.checked_unix)}}<div class="field-tip">{{time(row.status.updated_unix)}}</div></template></el-table-column>
@@ -167,7 +168,9 @@ async function remove(t:Task){
      <el-form-item label="Record ID（可选）"><el-input v-model.trim="form.record_id" placeholder="同名同类型的多条记录分别填写各自的 Record ID"/></el-form-item>
      <div class="form-section-title">IP 获取设置</div>
      <el-form-item label="记录类型"><el-radio-group v-model="family"><el-radio value="A">IPv4 / A</el-radio><el-radio value="AAAA">IPv6 / AAAA</el-radio></el-radio-group></el-form-item>
-     <el-form-item label="IP 获取方式"><el-select v-model="form.ip_source" @change="changeSource"><el-option label="通过公网 API 查询" value="api"/><el-option label="通过网卡获取" value="interface"/></el-select></el-form-item>
+     <el-form-item label="IP 获取方式"><el-select v-model="form.ip_source" @change="changeSource"><el-option label="通过公网 API 查询" value="api"/><el-option label="通过网卡获取" value="interface"/><el-option label="跟随自动换 IP" value="recovery"/></el-select></el-form-item>
+     <el-form-item v-if="form.ip_source==='recovery'&&form.ipv6" label="跟随 IPv6 序号"><el-input-number v-model="form.ordinal" :min="1" :max="65535" :precision="0"/></el-form-item>
+     <template v-if="form.ip_source!=='recovery'">
      <div :class="{'form-grid':showDevice}">
       <el-form-item :label="isAPI?'源地址选择':'地址选择'">
        <el-select v-model="mode">
@@ -210,9 +213,10 @@ async function remove(t:Task){
       <el-checkbox v-model="form.ignore_private_ips">忽略内网 IP 和回环地址</el-checkbox>
      </el-form-item>
      <el-form-item v-if="form.ipv6"><el-checkbox v-model="form.ignore_temporary">忽略 IPv6 临时地址</el-checkbox></el-form-item>
-     <el-button :disabled="!supported||fetching" @click="run(test)">测试获取 IP</el-button>
+     </template>
+     <el-button :disabled="form.ip_source!=='recovery'&&(!supported||fetching)" @click="run(test)">测试获取 IP</el-button>
      <span class="field-tip"> 只查询地址，不更新 DNS</span>
-     <el-alert v-for="(p,i) in preview" :key="i" :closable="false" :type="p.error?'error':'success'" :title="p.family+' · '+(p.error||[p.device,p.local_ip,p.ip!==p.local_ip?'→ '+p.ip:'',(p.elapsed_ms||0)+' ms'].filter(Boolean).join(' · '))"/>
+     <el-alert v-for="(p,i) in preview" :key="i" :closable="false" :type="p.error?'error':'success'" :title="p.family+' · '+(p.error||(form.ip_source==='recovery'?p.ip:[p.device,p.local_ip,p.ip!==p.local_ip?'→ '+p.ip:'',(p.elapsed_ms||0)+' ms'].filter(Boolean).join(' · ')))"/>
      <div class="form-section-title">更新设置</div>
      <div class="form-grid"><el-form-item label="检查间隔 / 秒"><el-input-number v-model="form.interval_seconds" :min="60" :max="86400"/></el-form-item><el-form-item label="DNS TTL / 秒"><el-input-number v-model="form.ttl" :min="1" :max="86400"/><span class="field-tip">1 为自动；其余为 60–86400。</span></el-form-item></div>
      <template v-if="form.ip_source==='api'"><el-form-item v-if="form.ipv4" label="IPv4 获取地址"><el-input v-model="form.ipv4_url"/></el-form-item><el-form-item v-if="form.ipv6" label="IPv6 获取地址"><el-input v-model="form.ipv6_url"/></el-form-item></template>

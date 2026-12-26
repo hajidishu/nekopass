@@ -53,6 +53,19 @@ func (s *Server) previewDDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	task := &pb.DDNSPreview{Id: Secret()}
 	if cfg := input.Config; cfg != nil {
+		if cfg.IPSource == ddns.IPSourceRecovery {
+			if cfg.IPv4 == cfg.IPv6 {
+				fail(w, 400, "请选择一种记录类型")
+				return
+			}
+			ip, err := s.recoveryAddress(r.Context(), node, cfg.IPv6, max(1, cfg.Ordinal))
+			if err != nil {
+				fail(w, 409, err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]string{"ip": ip, "local_ip": ip})
+			return
+		}
 		if cfg.IPv4 == cfg.IPv6 {
 			fail(w, 400, "测试时请选择一种 IP 类型")
 			return

@@ -14,6 +14,9 @@ import (
 )
 
 func acceptDDNSObservation(ctx context.Context, tx pgx.Tx, node int64, report *pb.DDNSStatus) error {
+	return queueDDNS(ctx, tx, node, report, false)
+}
+func queueDDNS(ctx context.Context, tx pgx.Tx, node int64, report *pb.DDNSStatus, follow bool) error {
 	if report.GetCheckedUnix() <= 0 || report.CheckedUnix > time.Now().Add(time.Minute).Unix() {
 		return nil
 	}
@@ -29,7 +32,7 @@ func acceptDDNSObservation(ctx context.Context, tx pgx.Tx, node int64, report *p
 	if err = json.Unmarshal(raw, &cfg); err != nil {
 		return err
 	}
-	if !cfg.Enabled || validateDDNSAddresses(cfg, report) != nil {
+	if (cfg.IPSource == ddns.IPSourceRecovery) != follow || !cfg.Enabled || validateDDNSAddresses(cfg, report) != nil {
 		return nil
 	}
 	observation := &pb.DDNSStatus{
@@ -50,6 +53,7 @@ func acceptDDNSObservation(ctx context.Context, tx pgx.Tx, node int64, report *p
 }
 
 func (s *Server) RunDDNS(ctx context.Context) {
+	go s.runRecoveryDNS(ctx)
 	for range 4 {
 		go s.runDDNSWorker(ctx)
 	}
@@ -119,7 +123,7 @@ func (s *Server) reconcileDDNS(parent context.Context, client *ddns.Client) erro
 		if syncErr == nil {
 			var changed bool
 			changed, syncErr = client.Sync(ctx, cfg, zone, family.kind, family.address)
-			if changed {
+			if changed && syncErr == nil {
 				report.UpdatedUnix = report.CheckedUnix
 			}
 		}

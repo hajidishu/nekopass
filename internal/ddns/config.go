@@ -34,6 +34,7 @@ type Config struct {
 const (
 	IPSourceAPI       = "api"
 	IPSourceInterface = "interface"
+	IPSourceRecovery  = "recovery"
 )
 
 func DefaultConfig() Config {
@@ -88,6 +89,7 @@ func (c *Config) NormalizeDiscovery() error {
 	if !c.IPv6 {
 		c.IgnoreTemporary = false
 	}
+	recoveryOrdinal := c.Ordinal
 	c.Device = strings.TrimSpace(c.Device)
 	c.Match = strings.TrimSpace(c.Match)
 	if len(c.Device) > 64 || strings.ContainsAny(c.Device, "/\x00\r\n") || len(c.Match) > 256 || c.Ordinal < 0 || c.Ordinal > 65535 {
@@ -131,7 +133,16 @@ func (c *Config) NormalizeDiscovery() error {
 	if c.IPSource == "" {
 		c.IPSource = d.IPSource
 	}
-	if c.IPSource != IPSourceAPI && c.IPSource != IPSourceInterface {
+	if c.IPSource == IPSourceRecovery {
+		c.Device = ""
+		c.Selection = ""
+		c.Match = ""
+		c.Ordinal = 0
+		if c.IPv6 {
+			c.Ordinal = max(1, recoveryOrdinal)
+		}
+		c.IgnoreTemporary = false
+	} else if c.IPSource != IPSourceAPI && c.IPSource != IPSourceInterface {
 		return errors.New("IP 获取方式无效")
 	}
 	if c.IPSource == IPSourceAPI {

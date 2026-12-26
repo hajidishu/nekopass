@@ -53,6 +53,8 @@ message AgentMessage {
  RuleDiagnosticResult rule_diagnostic = 18;
  repeated DDNSStatus ddns_reports = 19;
  DDNSPreviewResult ddns_preview = 20;
+ IPRecoveryStatus ipv6_recovery_status = 21 [deprecated=true];
+ repeated IPRecoveryStatus ipv6_reports = 22;
 }
 message PublicIPStatus {
  string ipv4 = 1;
@@ -252,6 +254,8 @@ message NodeConfig {
  int32 udp_idle_timeout_seconds = 21;
  bool report_public_ip = 22;
  IPRecoveryConfig ip_recovery = 23;
+ IPRecoveryConfig ipv6_recovery = 101 [deprecated=true];
+ repeated IPRecoveryConfig ipv6_slots = 102;
  repeated SharedTLSInbound tls_inbounds = 24;
  bool tls_inbound_only = 25;
  repeated ACMEHTTPEndpoint acme_http = 26;
@@ -281,6 +285,8 @@ message IPRecoveryConfig {
  int64 reset_sequence = 13;
  string binding_mode = 14;
  string profile_id = 15;
+ string source_ip = 16;
+ int32 ordinal = 17;
 }
 message IPRecoveryStatus {
  int64 generation = 1;
@@ -297,6 +303,7 @@ message IPRecoveryStatus {
  string instance_id = 12;
  string account_id = 13;
  string region_name = 14;
+ int32 ordinal = 15;
 }
 
 message DDNSConfig {

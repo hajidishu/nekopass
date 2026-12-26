@@ -194,6 +194,21 @@ func (s *Server) persistDDNS(w http.ResponseWriter, r *http.Request, id, task in
 		}
 		return
 	}
+	if cfg.Enabled && cfg.IPSource == ddns.IPSourceRecovery {
+		var active bool
+		key := "enabled"
+		if cfg.IPv6 {
+			key = "ipv6_enabled"
+		}
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM node_ip_recovery WHERE node_id=$1 AND config->>$2::text='true' AND ($2::text='enabled' OR config->'ipv6_ordinals' @> jsonb_build_array($3::integer)))`, id, key, cfg.Ordinal).Scan(&active); err != nil {
+			s.dbError(w, err)
+			return
+		}
+		if !active {
+			fail(w, 409, "对应的地址类型或序号未启用自动换 IP")
+			return
+		}
+	}
 	if cfg.Enabled && cfg.IPSource == ddns.IPSourceInterface && version < pb.DDNSInterfaceVersion {
 		fail(w, 409, "请先升级节点端，再使用通过网卡获取 IP")
 		return
@@ -355,6 +370,9 @@ func appendDDNSControl(ctx context.Context, tx pgx.Tx, node int64, out *pb.Contr
 		cfg := ddns.DefaultConfig()
 		if json.Unmarshal(data, &cfg) != nil || cfg.Normalize() != nil {
 			return errors.New("DDNS 配置无效")
+		}
+		if cfg.IPSource == ddns.IPSourceRecovery {
+			continue
 		}
 		c := discoveryConfig(cfg)
 		c.Generation = generation

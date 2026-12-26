@@ -85,7 +85,7 @@ paths:
     get:
       summary: Administrator-only node ping recovery configuration and latest status
       responses:
-        '200': {description: Node identity, protocol version, config, generation and status}
+        '200': {description: Node identity, protocol version, config, generation, status and ipv6_status}
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
@@ -107,6 +107,9 @@ paths:
     parameters:
       - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
     post:
+      parameters:
+        - {name: family, in: query, schema: {type: integer, enum: [4, 6], default: 4}}
+        - {name: ordinal, in: query, description: Required for IPv6, schema: {type: integer, minimum: 1, maximum: 65535}}
       summary: Clear uncertain pending operation after an administrator checks the cloud task
       description: Retains durable cooldown; restarts failure counting after the node receives the reset.
       responses:
@@ -437,7 +440,7 @@ paths:
                 ttl: {type: integer, description: '1 for automatic or 60–86400 seconds', default: 300}
                 ipv4_url: {type: string, default: 'https://api.ipify.org'}
                 ipv6_url: {type: string, default: 'https://api6.ipify.org'}
-                ip_source: {type: string, enum: [api, interface], default: api, description: Interface discovery requires Agent protocol 30 or newer}
+                ip_source: {type: string, enum: [api, interface, recovery], default: api, description: Interface discovery requires Agent protocol 30 or newer}
                 ignore_private_ips: {type: boolean, default: true, description: Only for interface discovery. Private addresses retain their ordinal.}
                 device: {type: string}
                 selection: {type: string, description: "ip is valid only for public API discovery. Select exactly one of ipv4 and ipv6.", enum: ['', auto, ip, index, cidr, regex]}
@@ -1538,9 +1541,14 @@ components:
     IPRecoveryConfig:
       type: object
       additionalProperties: false
-      description: Runs independently on the agent every five seconds; does not use the cloud provider GFW detector. Fixed instances require agent protocol 19; profile binding requires protocol 36 and is disabled on older agents until upgraded.
+      description: The agent probes every five seconds. The panel manages cloud operations. EC2 IPv6 requires agent protocol 42.
       properties:
         enabled: {type: boolean, default: false}
+        ipv6_enabled: {type: boolean, default: false}
+        ipv6_target: {type: string, description: Public ICMPv6 target}
+        ipv6_ordinals: {type: array, uniqueItems: true, items: {type: integer, minimum: 1, maximum: 65535}, description: One-based EC2 IPv6 slots. At least one required when enabled.}
+        ipv6_threshold: {type: integer, minimum: 1, maximum: 720, default: 6}
+        ipv6_cooldown: {type: integer, minimum: 30, maximum: 86400, default: 300}
         target_ip: {type: string, description: Public IPv4 responding to ICMP echo; required when enabled}
         failure_threshold: {type: integer, minimum: 1, maximum: 720, default: 6}
         cooldown_seconds: {type: integer, minimum: 30, maximum: 86400, default: 300}

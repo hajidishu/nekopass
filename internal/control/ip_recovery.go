@@ -9,6 +9,7 @@ import (
 	"github.com/nekopass/nekopass/internal/iprecovery"
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -33,10 +34,10 @@ func (s *Server) nodeIPRecovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := iprecovery.DefaultConfig()
-	var raw, status []byte
+	var raw, status, v6 []byte
 	var generation int64
 	var received *time.Time
-	err := s.Pool.QueryRow(r.Context(), "SELECT config,generation,status,status_received_at FROM node_ip_recovery WHERE node_id=$1", id).Scan(&raw, &generation, &status, &received)
+	err := s.Pool.QueryRow(r.Context(), "SELECT config,generation,status,status_received_at,v6_status FROM node_ip_recovery WHERE node_id=$1", id).Scan(&raw, &generation, &status, &received, &v6)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		s.dbError(w, err)
 		return
@@ -50,7 +51,15 @@ func (s *Server) nodeIPRecovery(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "自动换 IP 状态无法读取")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"node_id": id, "node_name": name, "protocol_version": protocol, "online": online, "config": cfg, "generation": generation, "status": report, "status_received_at": received})
+	var book iprecovery.SlotBook
+	if len(v6) > 0 && json.Unmarshal(v6, &book) != nil {
+		fail(w, 500, "无法读取 IPv6 任务状态")
+		return
+	}
+	if book.Slots == nil {
+		book.Slots = map[int]iprecovery.IPv6State{}
+	}
+	writeJSON(w, 200, map[string]any{"ipv6_status": book.Slots, "node_id": id, "node_name": name, "protocol_version": protocol, "online": online, "config": cfg, "generation": generation, "status": report, "status_received_at": received})
 }
 func (s *Server) saveNodeIPRecovery(w http.ResponseWriter, r *http.Request) {
 	if !admin(w, r) {
@@ -75,8 +84,8 @@ func (s *Server) saveNodeIPRecovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	var exists int64
-	if err = tx.QueryRow(ctx, "SELECT id FROM nodes WHERE id=$1 FOR UPDATE", id).Scan(&exists); err != nil {
+	var version int32
+	if err = tx.QueryRow(ctx, "SELECT protocol_version FROM nodes WHERE id=$1 FOR UPDATE", id).Scan(&version); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			fail(w, 404, "节点不存在")
 		} else {
@@ -84,13 +93,34 @@ func (s *Server) saveNodeIPRecovery(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if cfg.IPv6Enabled && version < pb.IPv6SlotsVersion {
+		fail(w, 409, "IPv6 自动换址需要新版节点")
+		return
+	}
+	var oldConfig, oldState []byte
+	err = tx.QueryRow(ctx, "SELECT config,v6_status FROM node_ip_recovery WHERE node_id=$1 FOR UPDATE", id).Scan(&oldConfig, &oldState)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		s.dbError(w, err)
+		return
+	}
+	var prev iprecovery.Config
+	var v6 iprecovery.SlotBook
+	if len(oldConfig) > 0 && (json.Unmarshal(oldConfig, &prev) != nil || json.Unmarshal(oldState, &v6) != nil) {
+		fail(w, 500, "无法读取换址状态")
+		return
+	}
+	if err = v6.Configure(prev, cfg); err != nil {
+		fail(w, 409, err.Error())
+		return
+	}
+	state6, _ := json.Marshal(v6)
 	raw, _ := json.Marshal(cfg)
 	state := "disabled"
 	if cfg.Enabled {
 		state = "pending"
 	}
 	var generation int64
-	err = tx.QueryRow(ctx, `INSERT INTO node_ip_recovery(node_id,config,status) VALUES($1,$2,jsonb_build_object('state',$3::text)) ON CONFLICT(node_id) DO UPDATE SET config=$2,generation=node_ip_recovery.generation+1,status=jsonb_build_object('state',$3::text),status_received_at=NULL RETURNING generation`, id, raw, state).Scan(&generation)
+	err = tx.QueryRow(ctx, `INSERT INTO node_ip_recovery(node_id,config,status,v6_status) VALUES($1,$2,jsonb_build_object('state',$3::text),$4) ON CONFLICT(node_id) DO UPDATE SET config=$2,v6_status=$4,v6_observation='{}',generation=node_ip_recovery.generation+1,status=jsonb_build_object('state',$3::text),status_received_at=NULL RETURNING generation`, id, raw, state, state6).Scan(&generation)
 	if err != nil {
 		var conflict *pgconn.PgError
 		if errors.As(err, &conflict) && conflict.Code == "23505" {
@@ -121,6 +151,30 @@ func (s *Server) resetNodeIPRecovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if r.URL.Query().Get("family") == "6" {
+		ordinal, parseErr := strconv.Atoi(r.URL.Query().Get("ordinal"))
+		if parseErr != nil || ordinal < 1 || ordinal > 65535 {
+			fail(w, 400, "IPv6 序号无效")
+			return
+		}
+		tag, err := tx.Exec(ctx, `UPDATE node_ip_recovery SET v6_status=jsonb_set(v6_status,ARRAY['slots',$2::text],
+ ((v6_status->'slots'->$2::text) - 'phase' - 'before') || '{"failures":0,"state":"pending","error":""}'::jsonb),v6_observation=v6_observation-$2::text
+ WHERE node_id=$1 AND v6_status->'slots'->$2::text->>'phase'='uncertain'`, id, strconv.Itoa(ordinal))
+		if err != nil {
+			s.dbError(w, err)
+			return
+		}
+		if tag.RowsAffected() == 0 {
+			fail(w, 409, "没有待确认的 IPv6 操作")
+			return
+		}
+		if err = finishRules(ctx, tx); err != nil {
+			s.dbError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"reset": true})
+		return
+	}
 	var generation int64
 	err = tx.QueryRow(ctx, `UPDATE node_ip_recovery SET generation=generation+1,reset_sequence=reset_sequence+1,status=jsonb_build_object('state','pending'),status_received_at=NULL WHERE node_id=$1 RETURNING generation`, id).Scan(&generation)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -138,9 +192,9 @@ func (s *Server) resetNodeIPRecovery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"generation": generation})
 }
 func appendIPRecoveryControl(ctx context.Context, tx pgx.Tx, node int64, out *pb.ControlMessage) error {
-	var raw []byte
+	var raw, v6data []byte
 	var generation, reset int64
-	err := tx.QueryRow(ctx, "SELECT config,generation,reset_sequence FROM node_ip_recovery WHERE node_id=$1", node).Scan(&raw, &generation, &reset)
+	err := tx.QueryRow(ctx, "SELECT config,generation,reset_sequence,v6_status FROM node_ip_recovery WHERE node_id=$1", node).Scan(&raw, &generation, &reset, &v6data)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -154,6 +208,19 @@ func appendIPRecoveryControl(ctx context.Context, tx pgx.Tx, node int64, out *pb
 	if err = cfg.Normalize(); err != nil {
 		return err
 	}
+	if cfg.IPv6Enabled {
+		var book iprecovery.SlotBook
+		if err = json.Unmarshal(v6data, &book); err != nil {
+			return err
+		}
+		for _, ordinal := range cfg.IPv6Ordinals {
+			state := book.Slots[ordinal]
+			cfg.IPv6Source = state.Current
+			if src := state.Source(cfg); iprecovery.PublicIPv6(src) {
+				out.Node.Ipv6Slots = append(out.Node.Ipv6Slots, &pb.IPRecoveryConfig{Ordinal: int32(ordinal), Enabled: true, Generation: generation, TargetIp: cfg.IPv6Target, SourceIp: src})
+			}
+		}
+	}
 	enabled := cfg.Enabled
 	if cfg.BindingMode == "profile" {
 		var version int32
@@ -163,6 +230,10 @@ func appendIPRecoveryControl(ctx context.Context, tx pgx.Tx, node int64, out *pb
 		// Older agents ignore the binding fields and could act on an obsolete
 		// fixed instance saved in this form. Send disabled until they upgrade.
 		enabled = enabled && version >= pb.IPRecoveryProfileVersion
+	}
+	if !enabled {
+		cfg.AuthToken = ""
+		cfg.ShareGroupToken = ""
 	}
 	out.Node.IpRecovery = &pb.IPRecoveryConfig{Enabled: enabled, Generation: generation, ResetSequence: reset, TargetIp: cfg.TargetIP, FailureThreshold: int32(cfg.FailureThreshold), CooldownSeconds: int32(cfg.CooldownSeconds), InstanceType: cfg.InstanceType, AuthToken: cfg.AuthToken, ShareGroupToken: cfg.ShareGroupToken, AccountId: cfg.AccountID, RegionName: cfg.RegionName, InstanceId: cfg.InstanceID, StaticIp: cfg.StaticIP, BindingMode: cfg.BindingMode, ProfileId: cfg.ProfileID}
 	return nil

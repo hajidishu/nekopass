@@ -20,6 +20,10 @@ import (
 // Echo sends a single request to a literal address. The caller can recheck
 // authorization immediately before the first network operation on the target.
 func Echo(ctx context.Context, target netip.Addr, payloadBytes int, authorize func() error) (Reply, error) {
+	return EchoFrom(ctx, target, netip.Addr{}, payloadBytes, authorize)
+}
+
+func EchoFrom(ctx context.Context, target, source netip.Addr, payloadBytes int, authorize func() error) (Reply, error) {
 	if err := ctx.Err(); err != nil {
 		return Reply{}, err
 	}
@@ -32,6 +36,12 @@ func Echo(ctx context.Context, target netip.Addr, payloadBytes int, authorize fu
 	if target.Is6() {
 		network, rawNetwork, bind, protocol = "udp6", "ip6:ipv6-icmp", "::", 58
 		request, expected = ipv6.ICMPTypeEchoRequest, ipv6.ICMPTypeEchoReply
+	}
+	if source.IsValid() {
+		if source.BitLen() != target.BitLen() || source.IsUnspecified() {
+			return Reply{}, errors.New("invalid source address")
+		}
+		bind = source.String()
 	}
 	conn, err := icmp.ListenPacket(network, bind)
 	raw := err != nil
@@ -77,7 +87,7 @@ func Echo(ctx context.Context, target netip.Addr, payloadBytes int, authorize fu
 		if ctx.Err() != nil {
 			return Reply{}, ctx.Err()
 		}
-		if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETDOWN) {
+		if !source.IsValid() && (errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETDOWN)) {
 			return Reply{}, nil
 		}
 		return Reply{}, err

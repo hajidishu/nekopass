@@ -40,6 +40,7 @@ type recoveryWorker struct {
 }
 
 func (s *Server) RunIPRecovery(ctx context.Context) {
+	go s.runV6Workers(ctx)
 	workers := make(map[int64]recoveryWorker)
 	defer func() {
 		for _, worker := range workers {

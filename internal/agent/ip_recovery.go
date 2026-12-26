@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"github.com/nekopass/nekopass/internal/ddns"
+	"github.com/nekopass/nekopass/internal/icmpcheck"
+	"net/netip"
 	"time"
 
 	"github.com/nekopass/nekopass/internal/iprecovery"
@@ -69,4 +72,95 @@ func (e *Engine) refreshNetworkAddresses() {
 		default:
 		}
 	}
+}
+
+type v6Probe struct {
+	cfg    *pb.IPRecoveryConfig
+	cancel context.CancelFunc
+	status *pb.IPRecoveryStatus
+}
+
+// Changing a source replaces only that slot's probe.
+func (e *Engine) configureV6(configs []*pb.IPRecoveryConfig) {
+	next := make(map[int32]*v6Probe, len(configs))
+	for _, cfg := range configs {
+		if !cfg.GetEnabled() || cfg.Ordinal <= 0 || !iprecovery.PublicIPv6(cfg.SourceIp) || next[cfg.Ordinal] != nil {
+			continue
+		}
+		if old := e.v6Probes[cfg.Ordinal]; old != nil && proto.Equal(old.cfg, cfg) {
+			next[cfg.Ordinal] = old
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		probe := &v6Probe{cfg: proto.Clone(cfg).(*pb.IPRecoveryConfig), cancel: cancel}
+		next[cfg.Ordinal] = probe
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			tick := time.NewTicker(iprecovery.IntervalSeconds * time.Second)
+			defer tick.Stop()
+			for ctx.Err() == nil {
+				status := observeV6(ctx, probe.cfg)
+				e.mu.Lock()
+				if !e.closed && ctx.Err() == nil {
+					probe.status = status
+				}
+				e.mu.Unlock()
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+			}
+		}()
+	}
+	for ordinal, old := range e.v6Probes {
+		if next[ordinal] != old {
+			old.cancel()
+		}
+	}
+	e.v6Probes = next
+}
+
+func observeV6(ctx context.Context, cfg *pb.IPRecoveryConfig) *pb.IPRecoveryStatus {
+	status := &pb.IPRecoveryStatus{Ordinal: cfg.Ordinal, Generation: cfg.Generation, CheckedUnix: time.Now().Unix(), State: "error", Error: "IPv6 地址未在节点网卡上生效", OldIp: cfg.SourceIp}
+	if !iprecovery.PublicIPv6(cfg.TargetIp) {
+		return status
+	}
+	list, err := ddns.Interfaces(false)
+	if err != nil {
+		return status
+	}
+	var src netip.Addr
+	for _, a := range list {
+		if !iprecovery.PublicIPv6(a.IP.String()) || cfg.SourceIp != "" && cfg.SourceIp != a.IP.String() {
+			continue
+		}
+		if src.IsValid() && a.IP != src {
+			status.Error = "节点有多个 IPv6，未指定托管地址"
+			return status
+		}
+		src = a.IP
+	}
+	if !src.IsValid() {
+		return status
+	}
+	status.OldIp = src.String()
+	if src.String() == cfg.TargetIp {
+		status.Error = "检测地址与本机地址相同"
+		return status
+	}
+	reply, err := icmpcheck.EchoFrom(ctx, netip.MustParseAddr(cfg.TargetIp), src, 24, nil)
+	status.CheckedUnix = time.Now().Unix()
+	if err != nil {
+		status.Error = "IPv6 ICMP 检测不可用"
+		return status
+	}
+	status.Error = ""
+	status.Reachable = reply.Received
+	status.State = "unreachable"
+	if reply.Received {
+		status.State = "healthy"
+	}
+	return status
 }

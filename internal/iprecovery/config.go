@@ -13,6 +13,12 @@ import (
 const IntervalSeconds = 5
 
 type Config struct {
+	IPv6Enabled      bool   `json:"ipv6_enabled"`
+	IPv6Target       string `json:"ipv6_target"`
+	IPv6Ordinals     []int  `json:"ipv6_ordinals"`
+	IPv6Source       string `json:"-"` // Resolved per slot, never supplied by the administrator.
+	IPv6Threshold    int    `json:"ipv6_threshold"`
+	IPv6Cooldown     int    `json:"ipv6_cooldown"`
 	Enabled          bool   `json:"enabled"`
 	TargetIP         string `json:"target_ip"`
 	FailureThreshold int    `json:"failure_threshold"`
@@ -31,7 +37,7 @@ type Config struct {
 }
 
 func DefaultConfig() Config {
-	return Config{FailureThreshold: 6, CooldownSeconds: 300, InstanceType: "ec2", BindingMode: "instance"}
+	return Config{IPv6Ordinals: []int{1}, IPv6Threshold: 6, IPv6Cooldown: 300, FailureThreshold: 6, CooldownSeconds: 300, InstanceType: "ec2", BindingMode: "instance"}
 }
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,255}$`)
@@ -87,13 +93,52 @@ func (c *Config) Normalize() error {
 			}
 		}
 	}
-	if c.Enabled && (c.TargetIP == "" || c.AuthToken == "" && c.ShareGroupToken == "") {
+	seen := make(map[int]bool)
+	for _, n := range c.IPv6Ordinals {
+		if n < 1 || n > 65535 || seen[n] {
+			return errors.New("IPv6 序号须为不重复的 1–65535 整数")
+		}
+		seen[n] = true
+	}
+	if c.IPv6Enabled && len(seen) == 0 {
+		return errors.New("至少需要一个 IPv6 序号")
+	}
+	c.IPv6Target = strings.TrimSpace(c.IPv6Target)
+	if c.IPv6Threshold == 0 {
+		c.IPv6Threshold = 6
+	}
+	if c.IPv6Cooldown == 0 {
+		c.IPv6Cooldown = 300
+	}
+	if c.IPv6Enabled {
+		if c.InstanceType != "ec2" {
+			return errors.New("仅 EC2 支持 IPv6 自动更换")
+		}
+		if c.IPv6Threshold < 1 || c.IPv6Threshold > 720 || c.IPv6Cooldown < 30 || c.IPv6Cooldown > 86400 {
+			return errors.New("IPv6 失败次数或冷却时间无效")
+		}
+		if !PublicIPv6(c.IPv6Target) {
+			return errors.New("检测目标须为公网 IPv6 地址")
+		}
+		c.IPv6Target = netip.MustParseAddr(c.IPv6Target).String()
+		if c.IPv6Source != "" {
+			if !PublicIPv6(c.IPv6Source) {
+				return errors.New("托管地址须为公网 IPv6")
+			}
+			c.IPv6Source = netip.MustParseAddr(c.IPv6Source).String()
+			if c.IPv6Target == c.IPv6Source {
+				return errors.New("检测目标与托管地址相同")
+			}
+		}
+	}
+	active := c.Enabled || c.IPv6Enabled
+	if c.Enabled && c.TargetIP == "" || active && c.AuthToken == "" && c.ShareGroupToken == "" {
 		return errors.New("请填写检测 IP、实例信息以及小助理认证 Token 或分享组 Token")
 	}
-	if c.Enabled && c.BindingMode == "profile" && c.ProfileID == "" {
+	if active && c.BindingMode == "profile" && c.ProfileID == "" {
 		return errors.New("请填写小助理实例档案 ID")
 	}
-	if c.Enabled && c.BindingMode == "instance" && (c.AccountID == "" && c.ShareGroupToken == "" || c.RegionName == "" || c.InstanceID == "") {
+	if active && c.BindingMode == "instance" && (c.AccountID == "" && c.ShareGroupToken == "" || c.RegionName == "" || c.InstanceID == "") {
 		return errors.New("请填写小助理账号、地区和实例标识；使用分享凭证时账号可留空")
 	}
 	return nil

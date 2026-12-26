@@ -611,6 +611,11 @@ func (s *StreamServer) buildControlSnapshot(ctx context.Context, tx pgx.Tx, node
 		if config := out.Node.IpRecovery; config != nil {
 			out.Node.IpRecovery = &pb.IPRecoveryConfig{Enabled: config.Enabled, Generation: config.Generation, TargetIp: config.TargetIp}
 		}
+		if r.ProtocolVersion >= pb.IPv6SlotsVersion && len(out.Node.Ipv6Slots) > 0 {
+			if e = acceptV6Observations(ctx, tx, nodeID, out.Node.Ipv6Slots, r.Ipv6Reports); e != nil {
+				return nil, e
+			}
+		}
 		if e = acceptRecoveryObservation(ctx, tx, nodeID, r.IpRecoveryStatus); e != nil {
 			return nil, e
 		}
@@ -626,8 +631,8 @@ func (s *StreamServer) buildControlSnapshot(ctx context.Context, tx pgx.Tx, node
 		if e = acceptDDNSObservation(ctx, tx, nodeID, r.DdnsStatus); e != nil {
 			return nil, e
 		}
-		if out.Node.IpRecovery.GetEnabled() {
-			if e = tx.QueryRow(ctx, `SELECT COALESCE((durable->>'last_changed_unix')::bigint,0)
+		if out.Node.IpRecovery.GetEnabled() || len(out.Node.Ipv6Slots) > 0 {
+			if e = tx.QueryRow(ctx, `SELECT greatest(COALESCE((durable->>'last_changed_unix')::bigint,0),COALESCE((v6_status->>'last_changed_unix')::bigint,0))
  FROM node_ip_recovery WHERE node_id=$1`, nodeID).Scan(&out.Node.RefreshAddressesUnix); e != nil {
 				return nil, e
 			}

@@ -87,8 +87,9 @@ func acceptPublicIPReport(ctx context.Context, tx pgx.Tx, node int64, r *pb.Publ
 	if r == nil || !settings.Telegram.Enabled || settings.Telegram.Token == "" || len(settings.Telegram.NotificationChatIDs) == 0 {
 		return nil
 	}
-	var enabled bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM node_ddns WHERE node_id=$1 AND config->>'enabled'='true')", node).Scan(&enabled); err != nil {
+	var enabled, managed6 bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM node_ddns WHERE node_id=$1 AND config->>'enabled'='true'),
+ EXISTS(SELECT 1 FROM node_ip_recovery WHERE node_id=$1 AND config->>'ipv6_enabled'='true')`, node).Scan(&enabled, &managed6); err != nil {
 		return err
 	}
 	if enabled {
@@ -97,7 +98,11 @@ func acceptPublicIPReport(ctx context.Context, tx pgx.Tx, node int64, r *pb.Publ
 	if r.CheckedUnix <= 0 || !validReportedIP(r.Ipv4, false) || !validReportedIP(r.Ipv6, true) {
 		return errors.New("公网 IP 上报无效")
 	}
-	return recordNodeIPs(ctx, tx, node, 0, r.CheckedUnix, r.Ipv4, r.Ipv6, "off", "", settings)
+	v6 := r.Ipv6
+	if managed6 {
+		v6 = ""
+	}
+	return recordNodeIPs(ctx, tx, node, 0, r.CheckedUnix, r.Ipv4, v6, "off", "", settings)
 }
 
 func (s *Server) sendTelegramNotifications(ctx context.Context, api telegram.API, token string) error {
