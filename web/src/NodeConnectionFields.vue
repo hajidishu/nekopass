@@ -9,6 +9,10 @@ watch(()=>nodeForm.value.tunnel_transport,transport=>{if(transport==='h3'){nodeF
 </script>
 <template>
  <div data-testid="node-connection-fields">
+  <el-form-item label="节点维护模式">
+   <el-switch v-model="nodeForm.maintenance"/>
+   <span class="field-tip switch-hint">暂停新增和迁入规则，已有规则继续运行。</span>
+  </el-form-item>
   <div class="form-section-title">节点带宽</div>
   <div class="form-grid">
    <el-form-item label="上行带宽"><el-input-number v-model="nodeForm.bandwidth_up_mbps" :min="0" :max="1000000" :precision="0" data-testid="bandwidth-up"/><span class="field-tip">Mbps · 节点向外发送</span></el-form-item>
@@ -18,6 +22,10 @@ watch(()=>nodeForm.value.tunnel_transport,transport=>{if(transport==='h3'){nodeF
   <p class="field-tip">启用 Brutal 的线路需在入口、出口均填写上下行带宽；0 表示未填写。</p>
   <div class="form-section-title">入口配置</div>
   <el-form-item label="允许作为入口"><el-switch v-model="nodeForm.ingress_enabled"/></el-form-item>
+  <el-form-item label="保留端口">
+   <el-input v-model="nodeForm.reserved_ports" maxlength="4096" clearable placeholder="例如 8080,9000-9099"/>
+   <span class="field-tip">新规则和自动分配将跳过这些 TCP、UDP 端口。</span>
+  </el-form-item>
   <el-form-item label="入口tcp Brutal">
    <el-switch v-model="nodeForm.client_tcp_brutal_enabled" data-testid="client-tcp-brutal-enabled"/>
    <span class="field-tip switch-hint">仅在你入口安装了tcp brutal的时候再打开，并且请确保上方带宽设置正确</span>
@@ -33,6 +41,10 @@ watch(()=>nodeForm.value.tunnel_transport,transport=>{if(transport==='h3'){nodeF
   <el-form-item label="入口流量倍率"><el-input v-model="nodeForm.ingress_multiplier" type="number" min="0" max="1000" step="0.0001" data-testid="ingress-multiplier"><template #append>倍</template></el-input></el-form-item>
   <slot name="ingress-actions"/>
   <div class="form-section-title">出口配置</div>
+  <el-form-item label="出口源 IP">
+   <el-input v-model.trim="nodeForm.source_ip" placeholder="自动选择" clearable maxlength="45"/>
+   <span class="field-tip">直转和中转连接最终目标时绑定本机 IPv4 或 IPv6，仅连接同地址族的目标。</span>
+  </el-form-item>
   <el-form-item label="作为出口节点">
    <el-switch v-model="nodeForm.tunnel_exit_enabled"/>
    <span class="field-tip switch-hint">关闭时仍可编辑并保存配置，启用出口后生效。</span>

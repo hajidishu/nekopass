@@ -22,6 +22,7 @@ import (
 )
 
 type SystemSettings struct {
+	TrafficHistoryDays            int               `json:"traffic_history_days"`
 	Telegram                      telegram.Config   `json:"telegram"`
 	ForceInvite                   bool              `json:"force_invite"`
 	TermsURL                      string            `json:"terms_url"`
@@ -48,7 +49,7 @@ type SystemSettings struct {
 }
 
 func defaultSettings() SystemSettings {
-	return SystemSettings{Telegram: telegram.DefaultConfig(), RegistrationEmailVerification: true, CaptchaMode: "image", SMTP: registration.SMTP{Port: 587, Security: "starttls"}, ReferralMode: "first", ReferralRate: "15", ProxyTrustedCIDRs: []string{}, TargetDenyCIDRs: networkpolicy.Defaults(), SiteName: "Nekopass", AgentPort: 9443, AgentTransport: "tls", AgentVersion: "latest", InstallerURL: release.LatestBase + "/install-agent.sh", ReleaseBaseURL: release.DownloadBase, InstallTokenMinutes: 30}
+	return SystemSettings{TrafficHistoryDays: 30, Telegram: telegram.DefaultConfig(), RegistrationEmailVerification: true, CaptchaMode: "image", SMTP: registration.SMTP{Port: 587, Security: "starttls"}, ReferralMode: "first", ReferralRate: "15", ProxyTrustedCIDRs: []string{}, TargetDenyCIDRs: networkpolicy.Defaults(), SiteName: "Nekopass", AgentPort: 9443, AgentTransport: "tls", AgentVersion: "latest", InstallerURL: release.LatestBase + "/install-agent.sh", ReleaseBaseURL: release.DownloadBase, InstallTokenMinutes: 30}
 }
 func (s *Server) readSettings(ctx context.Context) (SystemSettings, error) {
 	return readSystemSettings(ctx, s.Pool)
@@ -80,6 +81,9 @@ func httpsURL(raw string, originOnly bool) bool {
 var releaseVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func validateSettings(v SystemSettings) error {
+	if v.TrafficHistoryDays < 1 || v.TrafficHistoryDays > 365 {
+		return errors.New("流量明细保留天数须为 1–365 天")
+	}
 	if err := v.Telegram.Normalize(); err != nil {
 		return err
 	}

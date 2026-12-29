@@ -253,6 +253,13 @@ func acceptLegacyReport(ctx context.Context, tx pgx.Tx, nodeID int64, r *pb.Agen
 		}
 	}
 	if len(deltas) > 0 {
+		// Older cumulative reports cannot identify the selected exit or rate.
+		if _, e = tx.Exec(ctx, `INSERT INTO traffic_daily(day,user_id,rule_id,node_id,egress_id,rate,traffic)
+ SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date,user_id,rule_id,$1,-1,-1,sum(bytes)
+ FROM unnest($2::bigint[],$3::bigint[],$4::bigint[]) d(rule_id,user_id,bytes)
+ GROUP BY user_id,rule_id ORDER BY user_id,rule_id `+upsertDaily, nodeID, ruleIDs, owners, deltas); e != nil {
+			return e
+		}
 		if _, e = tx.Exec(ctx, `INSERT INTO rule_traffic_minute(bucket_at,node_id,rule_id,user_id,traffic_bytes)
  SELECT date_trunc('minute',now(),'UTC'),$1::bigint,rule_id,user_id,sum(traffic_bytes)::bigint
  FROM unnest($2::bigint[],$3::bigint[],$4::bigint[]) AS delta(rule_id,user_id,traffic_bytes)
@@ -343,7 +350,7 @@ func (s *StreamServer) buildControlSnapshot(ctx context.Context, tx pgx.Tx, node
 		return nil, e
 	}
 	var interfaces []byte
-	e = tx.QueryRow(ctx, `SELECT id,enabled,listen_host,port_min,port_max,max_connections,dial_timeout_seconds,idle_timeout_seconds,probe_interval_seconds,disk_path,network_interfaces,tunnel_exit_enabled,tunnel_listen_host,tunnel_listen_port,tunnel_protocol FROM nodes WHERE id=$1`, nodeID).Scan(&out.Node.NodeId, &out.Node.Enabled, &out.Node.ListenHost, &out.Node.PortMin, &out.Node.PortMax, &out.Node.MaxConnections, &out.Node.DialTimeoutSeconds, &out.Node.IdleTimeoutSeconds, &out.Node.ProbeIntervalSeconds, &out.Node.DiskPath, &interfaces, &out.Node.TunnelExitEnabled, &out.Node.TunnelListenHost, &out.Node.TunnelListenPort, &out.Node.TunnelProtocol)
+	e = tx.QueryRow(ctx, `SELECT id,enabled,listen_host,port_min,port_max,max_connections,dial_timeout_seconds,idle_timeout_seconds,probe_interval_seconds,disk_path,network_interfaces,tunnel_exit_enabled,tunnel_listen_host,tunnel_listen_port,tunnel_protocol,source_ip FROM nodes WHERE id=$1`, nodeID).Scan(&out.Node.NodeId, &out.Node.Enabled, &out.Node.ListenHost, &out.Node.PortMin, &out.Node.PortMax, &out.Node.MaxConnections, &out.Node.DialTimeoutSeconds, &out.Node.IdleTimeoutSeconds, &out.Node.ProbeIntervalSeconds, &out.Node.DiskPath, &interfaces, &out.Node.TunnelExitEnabled, &out.Node.TunnelListenHost, &out.Node.TunnelListenPort, &out.Node.TunnelProtocol, &out.Node.SourceIp)
 	if e != nil {
 		return nil, e
 	}
@@ -584,7 +591,7 @@ func (s *StreamServer) buildControlSnapshot(ctx context.Context, tx pgx.Tx, node
 		out.EgressRules = nil
 	}
 	// Older agents cannot enforce target ACLs; retain probe/update control, fail forwarding closed.
-	if len(settings.TargetDenyCIDRs) > 0 && r.ProtocolVersion < 14 {
+	if len(settings.TargetDenyCIDRs) > 0 && r.ProtocolVersion < 14 || out.Node.SourceIp != "" && r.ProtocolVersion < pb.SourceIPVersion {
 		out.Node.Enabled = false
 		out.Node.TunnelExitEnabled = false
 		for _, rule := range out.Rules {

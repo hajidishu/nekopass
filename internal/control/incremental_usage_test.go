@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"testing"
@@ -25,7 +26,7 @@ func TestIncrementalBillingCutoverAndLateConcurrentReports(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		ctx := context.Background()
-		for _, table := range []string{"traffic_reports", "billing_routes", "incremental_usage", "rule_usage", "grants"} {
+		for _, table := range []string{"traffic_daily", "traffic_reports", "billing_routes", "incremental_usage", "rule_usage", "grants"} {
 			_, _ = f.p.Exec(ctx, "DELETE FROM "+table+" WHERE node_id=$1", node)
 		}
 		_, _ = f.p.Exec(ctx, "DELETE FROM rules WHERE node_id=$1", node)
@@ -75,6 +76,14 @@ func TestIncrementalBillingCutoverAndLateConcurrentReports(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	for actor, want := range map[int64]int64{f.user: 202, f.other: 0} {
+		w := f.request(actor, fmt.Sprintf("rules/traffic?rule_id=%d", rule), "GET", nil)
+		securityStatus(t, w, 200)
+		var result struct{ Actual, Charged, Total, Days int64 }
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Actual != want || result.Days != 30 || result.Total > 2 || result.Charged != (want*125+99)/100 {
+			t.Fatal(w.Body.String(), err)
+		}
+	}
 	var old, current, actual, total, receipts int64
 	if err = f.p.QueryRow(ctx, `SELECT
  (SELECT ceil(weighted_bytes/10000)::bigint FROM incremental_usage WHERE node_id=$1 AND user_id=$2 AND epoch=0),

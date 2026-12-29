@@ -4,6 +4,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import Icon from './Icon.vue'
 import RuleBatchDialog from './RuleBatchDialog.vue'
+import TrafficDetails from './TrafficDetails.vue'
 import RuleDiagnostic from './RuleDiagnostic.vue'
 import EgressSelect from './EgressSelect.vue'
 import {egressValue,splitEgress,egressChoices} from './egress-options'
@@ -15,6 +16,7 @@ const emit = defineEmits<{ refresh: [] }>()
 const actorID = computed(() => props.managedUser?.id || props.me.id)
 async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> { return callAPI<T>(props.managedUser ? `admin/users/${props.managedUser.id}/${path}` : path, method, body) }
 
+const trafficOpen=ref(false)
 const owner = computed(() => actorID.value), group = ref(-1), query = ref(''), searching = ref(false), selected = ref<Rule[]>([]), busy = ref(false), page = ref(1), groups = ref<Group[]>([])
 const ruleDialog = ref(false), editID = ref(0), targetText = ref(''), groupDialog = ref(false), importDialog = ref(false), importText = ref(''), batchDialog = ref(false), batchValue = ref(0), statsDialog = ref(false), diagnosticRuleId = ref(0), advanced = ref<string[]>([])
 const rowsPerPage = ref(20)
@@ -31,14 +33,14 @@ function selectInboundMode(value:string){inboundMode.value=value;form.tls_inboun
 const exportDialog = ref(false), exportFormat = ref('nyanpass'), exportRows = ref<RuleInput[]>([])
 const egressGroups=ref<RuleEgressGroup[]>([])
 const selectedEgress=computed({get:()=>egressValue(form.egress_node_id,form.egress_group_id),set:(v:string)=>Object.assign(form,splitEgress(v))})
-const exitChoices=computed(()=>egressChoices(authorizedNodes.value,egressGroups.value,form.node_id,form.protocol||'tcp'))
+const exitChoices=computed(()=>egressChoices(authorizedNodes.value,egressGroups.value,form.node_id,form.protocol||'tcp',props.rules.find(r=>r.id===editID.value)))
 const importExitChoices=computed(()=>egressChoices(importAuthorizedNodes.value,egressGroups.value,importNodeID.value,'tcp'))
 const importNodeID = ref(0), importEgressID = ref(0), importEgressGroupID=ref(0), importGroupID = ref(0), importRandomPorts = ref(false)
 const importPreview = computed(() => {
   try { return { data: parseRuleImport(importText.value), error: '' } } catch (error) { return { data: null, error: (error as Error).message } }
 })
 const importAuthorizedNodes = computed(() => props.nodes.filter(n => policy.value?.node_ids.includes(n.id)))
-const importIngressNodes = computed(() => importAuthorizedNodes.value.filter(n => n.ingress_enabled))
+const importIngressNodes = computed(() => importAuthorizedNodes.value.filter(n => n.ingress_enabled&&!n.maintenance))
 const importIngress = computed(() => importIngressNodes.value.find(n => n.id === importNodeID.value))
 const importExitNodes = computed(() => importAuthorizedNodes.value.filter(n => n.id !== importNodeID.value && n.tunnel_exit_enabled && n.allowed_ingress_ids.includes(importNodeID.value)))
 const importEgress=computed({get:()=>egressValue(importEgressID.value,importEgressGroupID.value),set:(v:string)=>{const x=splitEgress(v);importEgressID.value=x.egress_node_id;importEgressGroupID.value=x.egress_group_id}})
@@ -62,7 +64,7 @@ const proxyAcceptEnabled = proxyToggle('proxy_accept')
 const proxySendEnabled = proxyToggle('proxy_send')
 const groupForm = reactive({ name: '', user_id: owner.value || props.me.id })
 const authorizedNodes = computed(() => props.nodes.filter(n => props.users.find(u => u.id === form.user_id)?.node_ids.includes(n.id)))
-const eligibleNodes = computed(() => authorizedNodes.value.filter(n => n.ingress_enabled))
+const eligibleNodes = computed(() => authorizedNodes.value.filter(n => n.ingress_enabled&&(!n.maintenance||props.rules.some(r=>r.id===editID.value&&r.node_id===n.id))))
 const egressOptions = computed(() => authorizedNodes.value.filter(n => n.id !== form.node_id && n.tunnel_exit_enabled && n.allowed_ingress_ids.includes(form.node_id)&&(!n.tunnel_protocol?.endsWith('_udp')||form.protocol==='udp')))
 const selectedIngress = computed(() => eligibleNodes.value.find(n => n.id === form.node_id))
 function udpIngressAllowed(nodeID:number){const node=eligibleNodes.value.find(n=>n.id===nodeID);const original=props.rules.find(r=>r.id===editID.value);return !node?.deny_udp_ingress_creation||!!original&&original.node_id===nodeID&&original.protocol==='udp'}
@@ -125,12 +127,12 @@ async function doImport() { await action(async () => {
 const stats = ref<{ time: string; bytes: number }[]>([]), statTitle = ref('最近 24 小时流量')
 const statTotal = computed(() => stats.value.reduce((n, x) => n + Number(x.bytes), 0))
 const chart = computed(() => { const now = new Date(); now.setMinutes(0, 0, 0); const map = new Map(stats.value.map(x => [new Date(x.time).getTime(), Number(x.bytes)])); const data = Array.from({ length: 24 }, (_, i) => { const time = new Date(now.getTime() - (23 - i) * 3600000); return { time, value: map.get(time.getTime()) || 0 } }); const max = Math.max(1, ...data.map(x => x.value)); return data.map((d, i) => ({ ...d, x: 30 + i * 24, height: d.value / max * 140 })) })
-async function showStats(r?: Rule) { await action(async () => { stats.value = await api(`rules/stats${r ? '?rule_id=' + r.id : owner.value ? '?user_id=' + owner.value : ''}`) || []; statTitle.value = `${r ? r.name + ' · ' : ''}最近 24 小时流量`; statsDialog.value = true }) }
+async function showStats(r: Rule) { await action(async () => { stats.value = await api(`rules/stats?rule_id=${r.id}`) || []; statTitle.value = `${r.name || '#'+r.id} · 最近 24 小时流量`; statsDialog.value = true }) }
 </script>
 
 <template>
   <section class="rules-panel surface">
-    <div class="rules-titlebar"><strong>{{ managedUser ? managedUser.username + ' 的转发规则' : '我的转发规则' }}</strong><el-button @click="searching = !searching"><Icon name="search" />搜索规则</el-button><el-button :loading="busy" @click="action(refresh)"><Icon name="refresh" />刷新</el-button><el-button @click="showStats()"><Icon name="stats" />统计数据</el-button></div>
+    <div class="rules-titlebar"><strong>{{ managedUser ? managedUser.username + ' 的转发规则' : '我的转发规则' }}</strong><el-button @click="searching = !searching"><Icon name="search" />搜索规则</el-button><el-button :loading="busy" @click="action(refresh)"><Icon name="refresh" />刷新</el-button><el-button @click="trafficOpen=true">流量明细</el-button></div>
     <div class="rules-content">
       <el-input v-if="searching" v-model="query" class="rule-search" placeholder="搜索名称、入口、端口、目标或用户" clearable autofocus />
       <div class="rules-meta"><span class="meta-chip">流量: {{ bytes(totalUsed) }} / {{ policy?.plan_id ? quotaText(totalQuota) : '未分配套餐' }}</span><span class="meta-chip">到期: {{ !policy?.plan_id ? '未分配套餐' : policy.expires_at ? new Date(policy.expires_at).toLocaleString() : '永不到期' }}</span><span class="meta-chip">规则数: {{ ownRules.length }} / {{ policy?.plan_id ? limitText(maxRules) : '—' }}</span><el-button class="group-manage" @click="groupForm.user_id = actorID; groupDialog = true"><Icon name="folder" />管理分组</el-button><button class="group-tab" :class="{ active: group === -1 }" @click="group = -1">全部</button><button class="group-tab" :class="{ active: group === 0 }" @click="group = 0">未分组 ({{ ownRules.filter(r => !r.group_id).length }})</button><button v-for="g in ownGroups" :key="g.id" class="group-tab" :class="{ active: group === g.id }" @click="group = g.id">{{ g.name }} ({{ ownRules.filter(r => r.group_id === g.id).length }})</button></div>
@@ -168,6 +170,7 @@ async function showStats(r?: Rule) { await action(async () => { stats.value = aw
     <p class="subtle">{{ exportFormat === 'nyanpass' ? '一行一个 JSON，包含目标、监听端口、名称和 Proxy Protocol 开关；入口、出口、分组、启停及接收版本限制不包含在内。' : '保留入口、出口、分组、启停状态及高级选项。' }}</p>
     <template #footer><el-button @click="exportDialog = false">取消</el-button><el-button type="primary" :loading="busy" @click="exportRules">导出</el-button></template>
   </el-dialog>
+  <TrafficDetails v-model="trafficOpen" :rules="props.rules" :user-id="managedUser?.id"/>
   <RuleBatchDialog v-model="batchEditDialog" :rules="batchEditRows" :nodes="importAuthorizedNodes" :egress-groups="egressGroups" :busy="busy" :limits-label="`规则资源限制跟随个人设置：限速 ${policy?.rule_speed_mbps ? policy.rule_speed_mbps+' Mbps' : '不限'}，IP 上限 ${policy?.rule_ip_limit||'不限'}，连接数上限 ${policy?.rule_connection_limit||'不限'}。`" @save="saveBatchEdit" @toggle="toggleBatchEdit"/>
   <el-dialog v-model="batchDialog" title="移动选中规则到分组" width="440px"><p class="subtle">选中的规则和分组必须属于同一用户。</p><el-select v-model="batchValue"><el-option label="未分组" :value="0" /><el-option v-for="item in ownGroups" :key="item.id" :label="item.name" :value="item.id" /></el-select><template #footer><el-button @click="batchDialog = false">取消</el-button><el-button type="primary" :loading="busy" @click="saveBatchGroup">确定</el-button></template></el-dialog>
   <el-dialog :model-value="!!diagnosticRuleId" title="规则诊断" width="560px" @close="diagnosticRuleId = 0">

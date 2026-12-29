@@ -19,7 +19,7 @@ watch(()=>props.modelValue,open=>{if(open){for(const key of Object.keys(form) as
 function clearField(key:keyof RuleBatchPatch){delete form[key]}
 const hasSharedTLS=computed(()=>props.rules.some(r=>!!r.tls_inbound_id))
 const hasUDP=computed(()=>props.rules.some(r=>r.protocol==='udp'))
-const ingressNodes=computed(()=>props.nodes.filter(n=>n.ingress_enabled))
+const ingressNodes=computed(()=>props.nodes.filter(n=>n.ingress_enabled&&!n.maintenance))
 function udpIngressAllowed(node:RuleNode){return !node.deny_udp_ingress_creation||props.rules.every(r=>r.protocol!=='udp'||r.node_id===node.id)}
 const ingressIDs=computed(()=>[...new Set(props.rules.map(r=>form.node_id??r.node_id))])
 const directAllowed=computed(()=>ingressIDs.value.every(id=>props.nodes.some(n=>n.id===id&&n.allow_direct)))

@@ -34,6 +34,10 @@ const rules=[1,2,3,4].map(id=>({id,user_id:2,node_id:10,node_name:'入口一',eg
     if(route.request().method()==='POST'&&api.endsWith('rules/batch')){calls.push({path:api,body:route.request().postDataJSON()});return route.fulfill({json:{ok:true,count:2}})}
     let data={};if(api==='me')data={id:managed?1:2,username:managed?'admin':'fixture@example.test',is_admin:managed};
     else if(api==='profile'||api==='admin/users/2')data=[profile];
+    else if(api.endsWith('rules/traffic')){
+     assert.equal(api,managed?'admin/users/2/rules/traffic':'rules/traffic');
+     data={days:30,actual:100,charged:150,total:1,items:[{day:'2026-12-29',rule_id:1,rule_name:'rule-1',node_id:10,ingress:'入口一',egress_id:20,egress:'出口',rate:15000,actual:100,charged:150}]};
+    }
     else if(api==='rules'||api==='admin/users/2/rules')data=rules;
     else if(api==='rule-nodes'||api==='admin/users/2/rule-nodes')data=nodes;
     else if(api.endsWith('rule-egress-groups'))data=[{id:20,name:'出口节点组',strategy:'round_robin',node_ids:[20]}];
@@ -43,6 +47,12 @@ const rules=[1,2,3,4].map(id=>({id,user_id:2,node_id:10,node_name:'入口一',eg
    });
    await page.goto(base+(managed?'/admin/users/2/forward_rules':'/forward_rules'));
    await page.locator('.rules-table .el-table__body-wrapper tbody tr').first().waitFor();
+   assert.equal(await page.getByRole('button',{name:'统计数据',exact:true}).count(),0);
+   await page.getByRole('button',{name:'流量明细'}).click();
+   const details=page.getByRole('dialog',{name:'流量明细'});
+   await details.getByText('1.5×',{exact:true}).waitFor();
+   await page.keyboard.press('Escape');
+   await details.waitFor({state:'hidden'});
    const rows=()=>page.locator('.rules-table .el-table__body-wrapper tbody tr');
    async function select(indices){for(const index of indices)await rows().nth(index).locator('label.el-checkbox').click()}
    async function open(){await page.getByRole('button',{name:'批量编辑',exact:true}).click();const dlg=page.getByRole('dialog',{name:/批量编辑 \d+ 条规则/});await dlg.waitFor();return dlg}

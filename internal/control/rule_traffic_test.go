@@ -102,6 +102,10 @@ func TestRuleTrafficUpgradeAndDiskReclamation(t *testing.T) {
 	}
 	// Restore the schema-41 tables in this isolated schema and seed both histories.
 	exec(`DROP VIEW rule_traffic_chart;
+ DROP VIEW rule_outbound_routes;
+ DROP TABLE traffic_daily;
+ ALTER TABLE nodes DROP COLUMN maintenance_revision,DROP COLUMN reserved_ports,DROP COLUMN reserved_ranges,DROP COLUMN source_ip;
+ ALTER TABLE rules DROP COLUMN admission_revision;
  CREATE OR REPLACE VIEW current_grants AS
  SELECT g.* FROM grants g JOIN users u ON u.id=g.user_id AND u.quota_epoch=g.quota_epoch
  UNION ALL SELECT g.* FROM deleted_node_grants g JOIN users u ON u.id=g.user_id AND u.quota_epoch=g.quota_epoch;

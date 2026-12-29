@@ -14,6 +14,23 @@ func (e *Engine) dialTarget(ctx context.Context, network, address string) (net.C
 	d := net.Dialer{KeepAlive: 30 * time.Second, ControlContext: func(_ context.Context, _, resolved string, _ syscall.RawConn) error {
 		return e.targetPolicy.Load().CheckResolved(resolved)
 	}}
+	// Bind only the final hop, never the control connection or tunnel itself.
+	if src := e.node.Load().GetSourceIp(); src != "" {
+		ip := net.ParseIP(src)
+		if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
+			return nil, errors.New("invalid outbound source IP")
+		}
+		if network == "udp" {
+			d.LocalAddr = &net.UDPAddr{IP: ip}
+		} else {
+			d.LocalAddr = &net.TCPAddr{IP: ip}
+		}
+		if ip.To4() != nil {
+			network += "4"
+		} else {
+			network += "6"
+		}
+	}
 	c, err := d.DialContext(ctx, network, address)
 	if err == nil && !e.targetAllowed(c) {
 		c.Close()

@@ -8,7 +8,7 @@ import {api} from '../api'
 import {loadSite} from '../site'
 type SMTP={host:string;port:number;security:string;username:string;password:string;from:string;from_name:string}
 type TelegramSettings={enabled:boolean;token:string;admin_ids:number[];notification_chat_ids:number[];statistics_days:number}
-type Settings={telegram:TelegramSettings;registration_email_verification:boolean;force_invite:boolean;terms_url:string;privacy_url:string;registration_enabled:boolean;captcha_mode:string;smtp:SMTP;referral_enabled:boolean;referral_mode:string;referral_rate:string;site_name:string;panel_url:string;agent_host:string;agent_port:number;agent_transport:string;installer_url:string;release_base_url:string;agent_version:string;install_token_minutes:number;proxy_trusted_cidrs:string[];proxy_nyanpass_compat:boolean;target_deny_cidrs:string[]}
+type Settings={telegram:TelegramSettings;registration_email_verification:boolean;force_invite:boolean;terms_url:string;privacy_url:string;registration_enabled:boolean;captcha_mode:string;smtp:SMTP;referral_enabled:boolean;referral_mode:string;referral_rate:string;site_name:string;panel_url:string;agent_host:string;agent_port:number;agent_transport:string;installer_url:string;release_base_url:string;agent_version:string;install_token_minutes:number;proxy_trusted_cidrs:string[];proxy_nyanpass_compat:boolean;traffic_history_days:number;target_deny_cidrs:string[]}
 const form=ref<Settings|null>(null),settingsLoading=ref(false),settingsError=ref('')
 watch(()=>form.value?.referral_enabled,value=>{if(form.value&&!value)form.value.force_invite=false})
 const proxyTrustText=ref(''),targetDenyText=ref(''),telegramAdmins=ref(''),telegramChats=ref('')
@@ -94,6 +94,7 @@ async function copyKey(){try{await copyText(shownKey.value);ElMessage.success('�
           <div class="section-body settings-form">
             <el-form label-position="top" @submit.prevent="save">
               <div class="form-section-title">站点与连接地址</div>
+              <el-form-item label="流量明细保留天数"><el-input-number v-model="form.traffic_history_days" :min="1" :max="365" :precision="0"/><span class="field-tip">按自然日汇总，默认 30 天。过期明细自动清理，不影响套餐用量。</span></el-form-item>
               <el-form-item label="站点名称"><el-input v-model="form.site_name" maxlength="64" /></el-form-item>
               <el-form-item label="面板对外地址"><el-input v-model="form.panel_url" placeholder="https://panel.example.com" /><el-button class="settings-inline-action" @click="currentAddress">填入当前面板地址</el-button></el-form-item>
               <div class="form-grid"><el-form-item label="Agent 主控域名 / IP"><el-input v-model="form.agent_host" placeholder="panel.example.com" /></el-form-item>

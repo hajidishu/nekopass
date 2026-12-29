@@ -121,6 +121,30 @@ func TestEgressGroupAuthorizationDistributionAndBatch(t *testing.T) {
 	if err = f.p.QueryRow(ctx, "SELECT weight,role FROM node_group_members WHERE group_id=$1 AND node_id=$2", gid, exits[0]).Scan(&weight, &role); err != nil || weight != 2 || role != "active" {
 		t.Fatal("node save reset group scheduling", err)
 	}
+	// Maintenance must spare existing routes without admitting new traffic rules to that peer.
+	maintenance := true
+	v.Maintenance = &maintenance
+	save := func() { securityStatus(t, f.request(f.admin, fmt.Sprintf("admin/nodes/%d", exits[0]), "PUT", v), 200) }
+	save()
+	save()
+	single := rule
+	single.EgressNodeID = exits[0]
+	single.EgressGroupID = 0
+	securityStatus(t, f.request(f.user, "rules", "POST", single), 400)
+	w = f.request(f.user, "rules", "POST", rule)
+	securityStatus(t, w, 200)
+	if err = json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int64]int{rid: 2, created.ID: 1} {
+		var n int
+		if err = f.p.QueryRow(ctx, "SELECT count(*) FROM rule_outbound_routes WHERE rule_id=$1", id).Scan(&n); err != nil || n != want {
+			t.Fatal(id, n, want, err)
+		}
+	}
+	maintenance = false
+	save()
+	securityStatus(t, f.request(f.user, fmt.Sprintf("rules/%d", created.ID), "DELETE", nil), 200)
 	// Removing ingress permission revokes the affected exit only.
 	f.p.Exec(ctx, "DELETE FROM node_tunnel_links WHERE ingress_node_id=$1 AND egress_node_id=$2", entry, exits[0])
 	c = exchange(entry, 24)

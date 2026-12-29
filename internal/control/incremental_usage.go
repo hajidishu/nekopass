@@ -140,6 +140,18 @@ func (s *StreamServer) recordTraffic(ctx context.Context, hash string, batch *pb
  ON CONFLICT(node_id,rule_id) DO UPDATE SET traffic=rule_usage.traffic+excluded.traffic`, node, routes, counts); err != nil {
 		return err
 	}
+	// Share the billing transaction and report ID deduplication. Keep fractional
+	// rates intact until display; a retry must never count twice.
+	if _, err = tx.Exec(ctx, `INSERT INTO traffic_daily(day,user_id,rule_id,node_id,egress_id,rate,traffic)
+ SELECT (to_timestamp(d.occurred) AT TIME ZONE 'Asia/Shanghai')::date,r.user_id,r.rule_id,$1,r.egress_id,r.rate,sum(d.bytes)
+ FROM unnest($2::bigint[],$3::bigint[],$4::bigint[]) d(route,occurred,bytes)
+ JOIN billing_routes r ON r.id=d.route
+ WHERE d.occurred>=extract(epoch FROM ((`+historyStart+`)::timestamp AT TIME ZONE 'Asia/Shanghai'))
+ AND d.occurred<=extract(epoch FROM now())+300
+ GROUP BY 1,2,3,5,6 ORDER BY 1,2,3,5,6
+ `+upsertDaily, node, routes, times, counts); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, `INSERT INTO rule_traffic_minute(bucket_at,node_id,rule_id,user_id,traffic_bytes)
  SELECT date_trunc('minute',to_timestamp(d.occurred),'UTC'),$1,r.rule_id,r.user_id,sum(d.bytes)::bigint
  FROM unnest($2::bigint[],$3::bigint[],$4::bigint[]) d(route,occurred,bytes)

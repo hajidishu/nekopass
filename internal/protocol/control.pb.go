@@ -2695,6 +2695,7 @@ type NodeConfig struct {
 	Mux                    *MuxConfig          `protobuf:"bytes,32,opt,name=mux,proto3" json:"mux,omitempty"`
 	RefreshAddressesUnix   int64               `protobuf:"varint,34,opt,name=refresh_addresses_unix,json=refreshAddressesUnix,proto3" json:"refresh_addresses_unix,omitempty"`
 	ProxyNyanpassCompat    bool                `protobuf:"varint,33,opt,name=proxy_nyanpass_compat,json=proxyNyanpassCompat,proto3" json:"proxy_nyanpass_compat,omitempty"`
+	SourceIp               string              `protobuf:"bytes,35,opt,name=source_ip,json=sourceIp,proto3" json:"source_ip,omitempty"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -2987,6 +2988,13 @@ func (x *NodeConfig) GetProxyNyanpassCompat() bool {
 		return x.ProxyNyanpassCompat
 	}
 	return false
+}
+
+func (x *NodeConfig) GetSourceIp() string {
+	if x != nil {
+		return x.SourceIp
+	}
+	return ""
 }
 
 type IPRecoveryConfig struct {
@@ -4932,7 +4940,7 @@ const file_api_control_proto_rawDesc = "" +
 	"generation\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x14\n" +
 	"\x05state\x18\x03 \x01(\tR\x05state\x12\x14\n" +
-	"\x05error\x18\x04 \x01(\tR\x05error\"\xce\r\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\"\xeb\r\n" +
 	"\n" +
 	"NodeConfig\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1f\n" +
@@ -4976,7 +4984,8 @@ const file_api_control_proto_rawDesc = "" +
 	"\x19client_tcp_brutal_enabled\x18\x1f \x01(\bR\x16clientTcpBrutalEnabled\x12(\n" +
 	"\x03mux\x18  \x01(\v2\x16.nekopass.v1.MuxConfigR\x03mux\x124\n" +
 	"\x16refresh_addresses_unix\x18\" \x01(\x03R\x14refreshAddressesUnix\x122\n" +
-	"\x15proxy_nyanpass_compat\x18! \x01(\bR\x13proxyNyanpassCompat\"\xcf\x04\n" +
+	"\x15proxy_nyanpass_compat\x18! \x01(\bR\x13proxyNyanpassCompat\x12\x1b\n" +
+	"\tsource_ip\x18# \x01(\tR\bsourceIp\"\xcf\x04\n" +
 	"\x10IPRecoveryConfig\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1e\n" +
 	"\n" +

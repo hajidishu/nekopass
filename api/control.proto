@@ -267,6 +267,7 @@ message NodeConfig {
  MuxConfig mux = 32;
  int64 refresh_addresses_unix = 34;
  bool proxy_nyanpass_compat = 33;
+ string source_ip = 35;
 }
 
 message IPRecoveryConfig {

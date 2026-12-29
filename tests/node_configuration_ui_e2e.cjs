@@ -72,6 +72,9 @@ const server=http.createServer((req,res)=>{
   assert.equal(await field(parent,'作为出口节点').getByRole('switch').getAttribute('aria-checked'),'false');
   assert.equal(await parent.getByTestId('deny-udp-ingress-creation').getByRole('checkbox').isChecked(),false);
   await parent.getByTestId('deny-udp-ingress-creation').click();
+  await field(parent,'节点维护模式').locator('.el-switch').click();
+  await input(parent,'保留端口').fill('8080,9000-9099');
+  await input(parent,'出口源 IP').fill('192.0.2.10');
   assert.equal(await parent.getByTestId('client-tcp-brutal-enabled').getByRole('switch').getAttribute('aria-checked'),'false');await parent.getByTestId('client-tcp-brutal-enabled').click();
   await input(parent,'上行带宽').fill('200');await input(parent,'下行带宽').fill('1000');
   assert.equal(await parent.getByText('请填写准确的带宽数值，填写高于实际带宽的数值会导致大幅丢包和延迟',{exact:true}).isVisible(),true);
@@ -138,6 +141,9 @@ const server=http.createServer((req,res)=>{
   assert.equal(await input(parent,'公网隧道端口').inputValue(),'32443');assert.equal(writes.length,0,'both child dialogs must only update the parent draft');
   await parent.getByRole('button',{name:'保存并下发',exact:true}).click();await page.getByText('节点配置已保存，密钥可在下方复制',{exact:true}).waitFor();
   assert.equal(writes.length,1);assert.equal(writes[0].endpoint,'/api/v1/admin/nodes/6');
+  assert.equal(writes[0].body.maintenance,true);
+  assert.equal(writes[0].body.reserved_ports,'8080,9000-9099');
+  assert.equal(writes[0].body.source_ip,'192.0.2.10');
   const body=writes[0].body;assert.equal(body.name,'已编辑但未保存');assert.equal(body.ingress_enabled,false);assert.equal(body.tunnel_exit_enabled,false);assert.equal(body.tunnel_security,'tls');assert.equal(body.tunnel_transport,'h2');
   assert.equal(body.client_tcp_brutal_enabled,true);assert.equal(body.bandwidth_up_mbps,200);assert.equal(body.bandwidth_down_mbps,1000);assert.equal(body.brutal_enabled,true);
   assert.equal(body.deny_udp_ingress_creation,true);assert.equal(body.tls_inbound_only,true);

@@ -12,6 +12,7 @@ import (
 
 type NodeProtocolsInput struct {
 	NodeBandwidth
+	NodeAdmission
 	Mux                    *tunnel.MuxConfig   `json:"mux,omitempty"`
 	DenyUDPIngressCreation *bool               `json:"deny_udp_ingress_creation,omitempty"`
 	IngressMultiplier      *billing.Rate       `json:"ingress_multiplier,omitempty"`
@@ -32,6 +33,7 @@ type NodeProtocolsInput struct {
 
 type NodeBasicInput struct {
 	NodeBandwidth
+	NodeAdmission
 	UDPIdleTimeoutSeconds int      `json:"udp_idle_timeout_seconds,omitempty"`
 	Token                 *string  `json:"token,omitempty"`
 	Name                  string   `json:"name"`
@@ -75,7 +77,7 @@ func loadNodeInput(ctx context.Context, db interface {
 	v.IngressMultiplier = &ingressRate
 	v.EgressMultiplier = &egressRate
 	var denyUDP bool
-	if err = db.QueryRow(ctx, "SELECT udp_idle_timeout_seconds,deny_udp_ingress_creation FROM nodes WHERE id=$1", id).Scan(&v.UDPIdleTimeoutSeconds, &denyUDP); err != nil {
+	if err = db.QueryRow(ctx, "SELECT udp_idle_timeout_seconds,maintenance_revision<>0,reserved_ports,source_ip,deny_udp_ingress_creation FROM nodes WHERE id=$1", id).Scan(&v.UDPIdleTimeoutSeconds, &v.Maintenance, &v.ReservedPorts, &v.SourceIP, &denyUDP); err != nil {
 		return v, hash, err
 	}
 	v.DenyUDPIngressCreation = &denyUDP

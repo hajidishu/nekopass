@@ -195,11 +195,12 @@ func putRule(ctx context.Context, tx pgx.Tx, actor store.User, id int64, in Rule
 			return 0, errors.New("目标 IP 位于管理员禁止的网段")
 		}
 	}
-	var oldNodeID int64
+	var oldNodeID, oldExit, oldGroup, oldTLS, admission int64
+	var oldPort int
 	var oldProtocol string
 	if id != 0 {
 		var owner int64
-		if e := tx.QueryRow(ctx, "SELECT user_id,node_id,protocol FROM rules WHERE id=$1 AND ($2 OR user_id=$3) FOR UPDATE", id, actor.IsAdmin, actor.ID).Scan(&owner, &oldNodeID, &oldProtocol); e != nil {
+		if e := tx.QueryRow(ctx, "SELECT user_id,node_id,protocol,listen_port,COALESCE(egress_node_id,0),COALESCE(egress_group_id,0),COALESCE(tls_inbound_id,0),admission_revision FROM rules WHERE id=$1 AND ($2 OR user_id=$3) FOR UPDATE", id, actor.IsAdmin, actor.ID).Scan(&owner, &oldNodeID, &oldProtocol, &oldPort, &oldExit, &oldGroup, &oldTLS, &admission); e != nil {
 			return 0, errors.New("规则不存在或无权操作")
 		}
 		if owner != in.UserID {
@@ -224,12 +225,25 @@ func putRule(ctx context.Context, tx pgx.Tx, actor store.User, id int64, in Rule
 	if !allowed {
 		return 0, errors.New("用户没有此入口节点的权限")
 	}
-	var denyUDP bool
-	if e := tx.QueryRow(ctx, "SELECT ingress_enabled,deny_udp_ingress_creation FROM nodes WHERE id=$1", in.NodeID).Scan(&allowed, &denyUDP); e != nil {
+	var denyUDP, maintenance, reserved bool
+	if e := tx.QueryRow(ctx, `SELECT ingress_enabled,deny_udp_ingress_creation,maintenance_revision<>0,
+ reserved_ranges @> COALESCE((SELECT port FROM node_tls_inbounds WHERE id=$3 AND node_id=$1),$2::integer)
+ FROM nodes WHERE id=$1`, in.NodeID, in.ListenPort, in.TLSInboundID).Scan(&allowed, &denyUDP, &maintenance, &reserved); e != nil {
 		return 0, e
 	}
 	if !allowed {
 		return 0, errors.New("此节点未启用入口功能，只能选择其他入口")
+	}
+	if maintenance && oldNodeID != in.NodeID {
+		return 0, errors.New("入口节点维护中，暂不接受新规则")
+	}
+	if reserved && (oldNodeID != in.NodeID || oldPort != in.ListenPort || oldTLS != in.TLSInboundID || oldProtocol != in.Protocol) {
+		return 0, errors.New("监听端口已由管理员保留")
+	}
+	if oldNodeID != in.NodeID || oldExit != in.EgressNodeID || oldGroup != in.EgressGroupID || oldProtocol != in.Protocol {
+		if err := tx.QueryRow(ctx, "SELECT value+1 FROM revision WHERE id=1").Scan(&admission); err != nil {
+			return 0, err
+		}
 	}
 	// This is an admission policy: existing UDP rules on this ingress remain usable.
 	// Copies, TCP-to-UDP changes and moves from another ingress need new admission.
@@ -237,7 +251,7 @@ func putRule(ctx context.Context, tx pgx.Tx, actor store.User, id int64, in Rule
 		return 0, errors.New("此节点禁止创建新的 UDP 入站规则，请选择其他入口")
 	}
 	if in.EgressGroupID != 0 {
-		if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM user_node_groups ug JOIN node_groups g ON g.id=ug.group_id AND g.enabled JOIN node_group_members m ON m.group_id=g.id AND m.role<>'disabled' JOIN nodes n ON n.id=m.node_id AND n.enabled AND n.tunnel_exit_enabled JOIN node_tunnel_links l ON l.egress_node_id=n.id AND l.ingress_node_id=$2 JOIN user_nodes un ON un.node_id=n.id AND un.user_id=$1 WHERE ug.user_id=$1 AND ug.group_id=$3 AND n.id<>$2 AND ($4='udp' OR n.tunnel_protocol NOT IN ('plain_udp','dtls_udp','random_udp')))`, in.UserID, in.NodeID, in.EgressGroupID, in.Protocol).Scan(&allowed); e != nil {
+		if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM user_node_groups ug JOIN node_groups g ON g.id=ug.group_id AND g.enabled JOIN node_group_members m ON m.group_id=g.id AND m.role<>'disabled' JOIN nodes n ON n.id=m.node_id AND n.enabled AND n.tunnel_exit_enabled JOIN node_tunnel_links l ON l.egress_node_id=n.id AND l.ingress_node_id=$2 JOIN user_nodes un ON un.node_id=n.id AND un.user_id=$1 WHERE ug.user_id=$1 AND ug.group_id=$3 AND n.id<>$2 AND (n.maintenance_revision=0 OR n.maintenance_revision>$5) AND ($4='udp' OR n.tunnel_protocol NOT IN ('plain_udp','dtls_udp','random_udp')))`, in.UserID, in.NodeID, in.EgressGroupID, in.Protocol, admission).Scan(&allowed); e != nil {
 			return 0, e
 		}
 		if !allowed {
@@ -251,11 +265,11 @@ func putRule(ctx context.Context, tx pgx.Tx, actor store.User, id int64, in Rule
 			return 0, errors.New("此入口不允许直转，请选择出口节点")
 		}
 	} else {
-		if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM node_tunnel_links l JOIN nodes n ON n.id=l.egress_node_id AND n.enabled AND n.tunnel_exit_enabled JOIN user_nodes u ON u.node_id=n.id AND u.user_id=$3 WHERE l.ingress_node_id=$1 AND l.egress_node_id=$2)`, in.NodeID, in.EgressNodeID, in.UserID).Scan(&allowed); e != nil {
+		if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM node_tunnel_links l JOIN nodes n ON n.id=l.egress_node_id AND n.enabled AND n.tunnel_exit_enabled JOIN user_nodes u ON u.node_id=n.id AND u.user_id=$3 WHERE l.ingress_node_id=$1 AND l.egress_node_id=$2 AND (n.maintenance_revision=0 OR n.maintenance_revision>$4))`, in.NodeID, in.EgressNodeID, in.UserID, admission).Scan(&allowed); e != nil {
 			return 0, e
 		}
 		if !allowed {
-			return 0, errors.New("出口节点未与该入口关联、不可用或用户无权使用")
+			return 0, errors.New("出口节点维护中、未关联、不可用或用户无权使用")
 		}
 	}
 	if in.EgressNodeID != 0 {
@@ -306,7 +320,7 @@ func putRule(ctx context.Context, tx pgx.Tx, actor store.User, id int64, in Rule
 	}
 	if in.ListenPort == 0 && in.TLSInboundID == 0 {
 		// The rule transaction lock serializes allocation, including import and switch operations.
-		if e := tx.QueryRow(ctx, `SELECT p FROM generate_series($3::integer,$4::integer) p WHERE (NOT $6 OR p<>$7) AND NOT EXISTS(SELECT 1 FROM rule_ports WHERE node_id=$1 AND listen_port=p AND COALESCE(rule_id,0)<>$2 AND ($5='tcp_udp' OR protocol=$5)) ORDER BY random() LIMIT 1`, in.NodeID, id, portMin, portMax, in.Protocol, portConflict, reservedPort).Scan(&in.ListenPort); e != nil {
+		if e := tx.QueryRow(ctx, `SELECT p FROM generate_series($3::integer,$4::integer) p WHERE NOT ((SELECT reserved_ranges FROM nodes WHERE id=$1) @> p) AND (NOT $6 OR p<>$7) AND NOT EXISTS(SELECT 1 FROM rule_ports WHERE node_id=$1 AND listen_port=p AND COALESCE(rule_id,0)<>$2 AND ($5='tcp_udp' OR protocol=$5)) ORDER BY random() LIMIT 1`, in.NodeID, id, portMin, portMax, in.Protocol, portConflict, reservedPort).Scan(&in.ListenPort); e != nil {
 			return 0, errors.New("没有可分配端口")
 		}
 	}
@@ -320,7 +334,7 @@ func putRule(ctx context.Context, tx pgx.Tx, actor store.User, id int64, in Rule
 			return 0, e
 		}
 	}
-	_, e := tx.Exec(ctx, `UPDATE rules SET node_id=$2,name=$3,group_id=NULLIF($4,0),listen_port=$5,target_host=$6,target_port=$7,enabled=$8,targets=$9,balance=$10,speed_mbps=$11,ip_limit=$12,connection_limit=$13,proxy_accept=$14,proxy_send=$15,proxy_trusted_cidrs=$16,egress_node_id=NULLIF($17,0),protocol=$18,tls_inbound_id=NULLIF($19,0),sni_names=$20,tls_alpn=$21,origin_tls=$22,egress_group_id=NULLIF($23,0),config_revision=(SELECT value+1 FROM revision WHERE id=1) WHERE id=$1`, id, in.NodeID, in.Name, in.GroupID, in.ListenPort, in.TargetHost, in.TargetPort, in.Enabled, targets, in.Balance, in.SpeedMbps, in.IPLimit, in.ConnectionLimit, in.ProxyAccept, in.ProxySend, trusted, in.EgressNodeID, in.Protocol, in.TLSInboundID, sni, alpn, origin, in.EgressGroupID)
+	_, e := tx.Exec(ctx, `UPDATE rules SET node_id=$2,name=$3,group_id=NULLIF($4,0),listen_port=$5,target_host=$6,target_port=$7,enabled=$8,targets=$9,balance=$10,speed_mbps=$11,ip_limit=$12,connection_limit=$13,proxy_accept=$14,proxy_send=$15,proxy_trusted_cidrs=$16,egress_node_id=NULLIF($17,0),protocol=$18,tls_inbound_id=NULLIF($19,0),sni_names=$20,tls_alpn=$21,origin_tls=$22,egress_group_id=NULLIF($23,0),admission_revision=$24,config_revision=(SELECT value+1 FROM revision WHERE id=1) WHERE id=$1`, id, in.NodeID, in.Name, in.GroupID, in.ListenPort, in.TargetHost, in.TargetPort, in.Enabled, targets, in.Balance, in.SpeedMbps, in.IPLimit, in.ConnectionLimit, in.ProxyAccept, in.ProxySend, trusted, in.EgressNodeID, in.Protocol, in.TLSInboundID, sni, alpn, origin, in.EgressGroupID, admission)
 	if e == nil {
 		_, e = tx.Exec(ctx, "INSERT INTO rule_usage(node_id,rule_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", in.NodeID, id, in.UserID)
 	}
@@ -621,7 +635,7 @@ func (s *Server) importRules(w http.ResponseWriter, r *http.Request) {
 			protocols = []string{"tcp", "udp"}
 			if v.ListenPort == 0 {
 				// Pick a common port while holding the rule transaction lock.
-				err := tx.QueryRow(ctx, `SELECT p FROM nodes n CROSS JOIN LATERAL generate_series(n.port_min,n.port_max) p WHERE n.id=$1 AND NOT EXISTS(SELECT 1 FROM rule_ports rp WHERE rp.node_id=n.id AND rp.listen_port=p) ORDER BY random() LIMIT 1`, v.NodeID).Scan(&v.ListenPort)
+				err := tx.QueryRow(ctx, `SELECT p FROM nodes n CROSS JOIN LATERAL generate_series(n.port_min,n.port_max) p WHERE n.id=$1 AND NOT (n.reserved_ranges @> p) AND (NOT n.tunnel_exit_enabled OR n.tunnel_listen_port<>p) AND NOT EXISTS(SELECT 1 FROM rule_ports rp WHERE rp.node_id=n.id AND rp.listen_port=p) ORDER BY random() LIMIT 1`, v.NodeID).Scan(&v.ListenPort)
 				if err != nil {
 					fail(w, 400, fmt.Sprintf("第 %d 条：没有可分配的共同端口；本次导入未保存", i+1))
 					return
